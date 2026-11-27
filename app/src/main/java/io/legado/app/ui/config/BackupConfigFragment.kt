@@ -107,6 +107,9 @@ class BackupConfigFragment : PreferenceFragment(),
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         addPreferencesFromResource(R.xml.pref_config_backup)
+        findPreference<ListPreference>(PreferKey.backupKeepCount)?.let {
+            if (it.value == null) it.value = AppConfig.backupKeepCount.toString()
+        }
         findPreference<EditTextPreference>(PreferKey.webDavPassword)?.let {
             it.setOnBindEditTextListener { editText ->
                 editText.inputType =
@@ -288,8 +291,12 @@ class BackupConfigFragment : PreferenceFragment(),
         backupJob?.cancel()
         backupJob = lifecycleScope.launch {
             try {
-                Backup.backupLocked(requireContext(), backupPath)
-                appCtx.toastOnUi(R.string.backup_success)
+                val cloudError = Backup.backupLocked(requireContext(), backupPath)
+                if (cloudError == null) {
+                    appCtx.toastOnUi(R.string.backup_success)
+                } else {
+                    appCtx.toastOnUi(appCtx.getString(R.string.backup_local_success_cloud_failed, cloudError.localizedMessage))
+                }
             } catch (e: Throwable) {
                 ensureActive()
                 AppLog.put("备份出错\n${e.localizedMessage}", e)

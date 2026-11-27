@@ -43,6 +43,13 @@
             app:showAsAction="never" />
 
         <item
+            android:id="@+id/menu_cbz_page_counts"
+            android:checkable="true"
+            android:visible="false"
+            android:title="@string/cbz_toc_page_counts"
+            app:showAsAction="never" />
+
+        <item
             android:id="@+id/menu_load_word_count"
             android:checkable="true"
             android:title="@string/load_word_count"

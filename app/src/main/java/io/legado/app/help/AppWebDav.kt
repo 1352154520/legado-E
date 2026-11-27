@@ -10,14 +10,15 @@ import io.legado.app.data.entities.BookProgress
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Backup
+import io.legado.app.help.storage.BackupRetention
 import io.legado.app.help.storage.Restore
 import io.legado.app.lib.webdav.Authorization
+import io.legado.app.lib.webdav.ObjectNotFoundException
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavException
 import io.legado.app.lib.webdav.WebDavFile
 import io.legado.app.model.remote.RemoteBookWebDav
 import io.legado.app.utils.AlphanumComparator
-import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.UrlUtil
@@ -122,10 +123,10 @@ object AppWebDav {
     suspend fun restoreWebDav(name: String) {
         authorization?.let {
             val webDav = WebDav(rootWebDavUrl + name, it)
-            webDav.downloadTo(Backup.zipFilePath, true)
-            FileUtils.delete(Backup.backupPath)
-            ZipUtils.unZipToPath(File(Backup.zipFilePath), Backup.backupPath)
-            Restore.restoreLocked(Backup.backupPath)
+            Restore.restoreLocked {
+                webDav.downloadTo(Backup.zipFilePath, true)
+                ZipUtils.unZipToPath(File(Backup.zipFilePath), Backup.backupPath)
+            }
         }
     }
 
@@ -160,11 +161,42 @@ object AppWebDav {
      * @param fileName 备份文件名
      */
     @Throws(Exception::class)
-    suspend fun backUpWebDav(fileName: String) {
-        if (!NetworkUtils.isAvailable()) return
-        authorization?.let {
+    suspend fun backUpWebDav(fileName: String, keepCount: Int) {
+        if (authorization == null) {
+            if (appCtx.getPrefString(PreferKey.webDavAccount).isNullOrBlank()) return
+            upConfig()
+            currentCoroutineContext().ensureActive()
+        }
+        val uploadAuthorization = authorization
+            ?: throw NoStackTraceException(appCtx.getString(R.string.webdav_application_authorization_error))
+        uploadAuthorization.let {
+            if (!NetworkUtils.isAvailable()) {
+                throw NoStackTraceException(appCtx.getString(R.string.backup_cloud_offline))
+            }
             val putUrl = "$rootWebDavUrl$fileName"
-            WebDav(putUrl, it).upload(Backup.zipFilePath)
+            val target = WebDav(putUrl, it)
+            try {
+                target.upload(Backup.zipFilePath)
+            } catch (e: ObjectNotFoundException) {
+                if (!WebDav(rootWebDavUrl, it).makeAsDir()) throw e
+                target.upload(Backup.zipFilePath)
+            }
+            // Upload must finish before listing or removing any older snapshot.
+            try {
+                if (keepCount > 0) {
+                    val files = WebDav(rootWebDavUrl, it).listFiles()
+                        .filter { file -> !file.isDir && file.size > 0L }
+                    BackupRetention.obsolete(files, keepCount, fileName,
+                        AppConfig.webDavDeviceName?.normalizeFileName()) { file -> file.displayName }
+                        .forEach { file ->
+                            currentCoroutineContext().ensureActive()
+                            if (!file.delete()) AppLog.put("清理云端旧备份失败: ${file.displayName}")
+                        }
+                }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("清理云端旧备份失败", e)
+            }
         }
     }
 
@@ -185,14 +217,23 @@ object AppWebDav {
     /**
      * 上传背景图片
      */
-    suspend fun upBgs(files: Array<File>) {
+    suspend fun upBgs(files: List<File>) {
         val authorization = authorization ?: return
         if (!NetworkUtils.isAvailable()) return
-        val bgWebDavFiles = getAllBgWebDavFiles().getOrThrow()
+        val localBackgrounds = files.filter(File::isFile).distinctBy(File::getName)
+        if (localBackgrounds.isEmpty()) return
+        val directory = WebDav(bgWebDavUrl, authorization)
+        val remoteBackgrounds = try {
+            directory.listFiles()
+        } catch (e: ObjectNotFoundException) {
+            if (!directory.makeAsDir()) throw e
+            directory.listFiles()
+        }
+        val bgWebDavFiles = remoteBackgrounds
             .map { it.displayName }
             .toSet()
-        files.forEach {
-            if (!bgWebDavFiles.contains(it.name) && it.exists()) {
+        localBackgrounds.forEach {
+            if (!bgWebDavFiles.contains(it.name)) {
                 WebDav("$bgWebDavUrl${it.name}", authorization)
                     .upload(it)
             }

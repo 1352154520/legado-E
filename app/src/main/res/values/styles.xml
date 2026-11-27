@@ -78,6 +78,10 @@
         <item name="android:windowAnimationStyle">@null</item>
     </style>
 
+    <style name="BookshelfTitle" parent="@style/ToolbarTitle">
+        <item name="android:textStyle">bold</item>
+    </style>
+
     <style name="ToolbarTitle" parent="@style/TextAppearance.Widget.AppCompat.Toolbar.Title">
         <item name="android:textSize">20sp</item>
     </style>

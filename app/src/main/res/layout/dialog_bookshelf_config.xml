@@ -134,6 +134,18 @@
                     android:layout_height="wrap_content"
                     android:text="@string/layout_grid6"
                     tools:ignore="TouchTargetSizeCheck" />
+
+                <RadioButton
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/layout_grid_auto"
+                    tools:ignore="TouchTargetSizeCheck" />
+
+                <RadioButton
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/layout_grid_custom"
+                    tools:ignore="TouchTargetSizeCheck" />
             </RadioGroup>
 
         </LinearLayout>
@@ -201,11 +213,60 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/custom_columns"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:visibility="gone"
+            app:layout_constraintTop_toBottomOf="@id/ll_layout">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:labelFor="@id/sp_portrait_columns"
+                    android:text="@string/bookshelf_portrait_columns" />
+
+                <androidx.appcompat.widget.AppCompatSpinner
+                    android:id="@+id/sp_portrait_columns"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:theme="@style/Spinner" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:labelFor="@id/sp_landscape_columns"
+                    android:text="@string/bookshelf_landscape_columns" />
+
+                <androidx.appcompat.widget.AppCompatSpinner
+                    android:id="@+id/sp_landscape_columns"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:theme="@style/Spinner" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/book_name_choice"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
+            android:layout_height="wrap_content"
             android:orientation="vertical"
-            app:layout_constraintTop_toBottomOf="@+id/ll_layout">
+            app:layout_constraintTop_toBottomOf="@id/custom_columns">
 
             <io.legado.app.ui.widget.text.AccentTextView
                 android:layout_width="match_parent"

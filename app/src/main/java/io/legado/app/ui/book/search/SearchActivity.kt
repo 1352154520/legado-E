@@ -467,6 +467,9 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             putExtra("name", name)
             putExtra("author", author)
             putExtra("bookUrl", bookUrl)
+            if (!viewModel.searchScope.isSource()) {
+                putExtra(BookInfoActivity.EXTRA_SEARCH_GROUPS, viewModel.searchScope.toString())
+            }
         }
     }
 

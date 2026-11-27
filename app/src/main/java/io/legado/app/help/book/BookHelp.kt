@@ -16,6 +16,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.utils.ArchiveUtils
 import io.legado.app.utils.FileUtils
+import io.legado.app.utils.CompletedFile
 import io.legado.app.utils.ImageUtils
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.NetworkUtils
@@ -37,6 +38,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.apache.commons.text.similarity.JaccardSimilarity
 import splitties.init.appCtx
@@ -45,7 +48,6 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.Pattern
 import java.util.zip.ZipFile
 import kotlin.math.abs
@@ -58,7 +60,8 @@ object BookHelp {
     private const val cacheFolderName = "book_cache"
     private const val cacheImageFolderName = "images"
     private const val cacheEpubFolderName = "epub"
-    private val downloadImages = ConcurrentHashMap<String, Mutex>()
+    private val imageDownloadLocks = Array(64) { Mutex() }
+    private val offlineMangaImageSlots = Semaphore(3)
 
     val cachePath = FileUtils.getPath(downloadDir, cacheFolderName)
 
@@ -166,7 +169,7 @@ object BookHelp {
         try {
             saveText(book, bookChapter, content)
             //saveImages(bookSource, book, bookChapter, content)
-            postEvent(EventBus.SAVE_CONTENT, Pair(book, bookChapter))
+            if (!book.isImage) postEvent(EventBus.SAVE_CONTENT, Pair(book, bookChapter))
         } catch (e: Exception) {
             e.printStackTrace()
             AppLog.put("保存正文失败 ${book.name} ${bookChapter.title}", e)
@@ -209,33 +212,63 @@ object BookHelp {
         book: Book,
         bookChapter: BookChapter,
         content: String,
-        concurrency: Int = AppConfig.threadCount
+        concurrency: Int = AppConfig.threadCount,
+        strict: Boolean = false
     ) = coroutineScope {
         flowImages(bookChapter, content).onEachParallel(concurrency) { mSrc ->
-            saveImage(bookSource, book, mSrc, bookChapter)
+            if (strict && book.isImage) {
+                offlineMangaImageSlots.withPermit { saveImage(bookSource, book, mSrc, bookChapter, strict) }
+            } else {
+                saveImage(bookSource, book, mSrc, bookChapter, strict)
+            }
         }.collect()
+        if (strict) {
+            check(hasContent(book, bookChapter) && hasImageContent(book, bookChapter, content)) {
+                "章节图片尚未全部下载成功"
+            }
+            postEvent(EventBus.SAVE_CONTENT, Pair(book, bookChapter))
+        }
     }
 
     suspend fun saveImage(
         bookSource: BookSource?,
         book: Book,
         src: String,
-        chapter: BookChapter? = null
+        chapter: BookChapter? = null,
+        strict: Boolean = false
     ) {
-        if (isImageExist(book, src)) {
+        if (isImageExist(book, src) && (!strict || isCachedImageValid(book, src))) {
             return
         }
-        val mutex = synchronized(this) {
-            downloadImages.getOrPut(src) { Mutex() }
-        }
+        val imageFile = getImage(book, src)
+        val lockIndex = (imageFile.path.hashCode() and Int.MAX_VALUE) % imageDownloadLocks.size
+        val mutex = imageDownloadLocks[lockIndex]
         mutex.lock()
         try {
-            if (isImageExist(book, src)) {
+            if (isImageExist(book, src) && (!strict || isCachedImageValid(book, src))) {
                 return
             }
             val analyzeUrl = AnalyzeUrl(
                 src, source = bookSource, coroutineContext = currentCoroutineContext()
             )
+            if (strict && ImageUtils.skipDecode(bookSource, isCover = false)) {
+                val context = currentCoroutineContext()
+                analyzeUrl.getInputStreamAwait().use { input ->
+                    CompletedFile.write(imageFile, validate = { temporary ->
+                        context.ensureActive()
+                        if (!isCachedImageValid(temporary)) throw IOException("图片数据无效: $src")
+                    }) { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            context.ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                return
+            }
             val bytes = analyzeUrl.getByteArrayAwait()
             //某些图片被加密，需要进一步解密
             runScriptWithContext {
@@ -248,6 +281,7 @@ object BookHelp {
                     // 所以无论如何都要将数据写入到文件里
                     // throw NoStackTraceException("数据异常")
                     AppLog.put("${book.name} ${chapter?.title} 图片 $src 下载错误 数据异常")
+                    if (strict) throw IOException("图片数据无效: $src")
                 }
                 writeImage(book, src, it)
             }
@@ -255,8 +289,8 @@ object BookHelp {
             currentCoroutineContext().ensureActive()
             val msg = "${book.name} ${chapter?.title} 图片 $src 下载失败\n${e.localizedMessage}"
             AppLog.put(msg, e)
+            if (strict) throw e
         } finally {
-            downloadImages.remove(src)
             mutex.unlock()
         }
     }
@@ -272,7 +306,12 @@ object BookHelp {
 
     @Synchronized
     fun writeImage(book: Book, src: String, bytes: ByteArray) {
-        getImage(book, src).createFileIfNotExist().writeBytes(bytes)
+        CompletedFile.write(getImage(book, src)) { it.write(bytes) }
+    }
+
+    @Synchronized
+    fun writeImage(book: Book, src: String, input: java.io.InputStream) {
+        CompletedFile.write(getImage(book, src)) { input.copyTo(it) }
     }
 
     @Synchronized
@@ -332,6 +371,12 @@ object BookHelp {
         ).list()?.let {
             fileNames.addAll(it)
         }
+        if (book.isImage && !book.isLocal && fileNames.isNotEmpty()) {
+            val complete = appDb.bookChapterDao.getChapterList(book.bookUrl)
+                .filter { it.getFileName() in fileNames && hasImageContent(book, it) }
+                .mapTo(hashSetOf()) { it.getFileName() }
+            return complete
+        }
         return fileNames
     }
 
@@ -359,36 +404,32 @@ object BookHelp {
         if (!hasContent(book, bookChapter)) {
             return false
         }
-        var ret = true
+        return bookChapter.isVolume || hasImageContent(book, bookChapter, getContent(book, bookChapter))
+    }
+
+    internal fun hasImageContent(book: Book, bookChapter: BookChapter, content: String?): Boolean {
+        return OfflineImageStatus.isComplete(content, book.isImage,
+            { NetworkUtils.getAbsoluteURL(bookChapter.url, it) },
+            { isCachedImageValid(book, it) })
+    }
+
+    private fun isCachedImageValid(book: Book, src: String): Boolean = isCachedImageValid(getImage(book, src))
+
+    private fun isCachedImageValid(image: File): Boolean {
+        if (!image.isFile || image.length() == 0L) return false
         val op = BitmapFactory.Options()
         op.inJustDecodeBounds = true
-        getContent(book, bookChapter)?.let {
-            val matcher = AppPattern.imgPattern.matcher(it)
-            while (matcher.find()) {
-                val src = matcher.group(1)!!
-                val image = getImage(book, src)
-                if (!image.exists()) {
-                    ret = false
-                    continue
-                }
-                BitmapFactory.decodeFile(image.absolutePath, op)
-                if (op.outWidth < 1 && op.outHeight < 1) {
-                    if (SvgUtils.getSize(image.absolutePath) != null) {
-                        continue
-                    }
-                    ret = false
-                    image.delete()
-                }
-            }
-        }
-        return ret
+        return runCatching {
+            BitmapFactory.decodeFile(image.absolutePath, op)
+            (op.outWidth > 0 && op.outHeight > 0) || image.inputStream().use(SvgUtils::getSize) != null
+        }.getOrDefault(false)
     }
 
     private fun checkImage(bytes: ByteArray): Boolean {
         val op = BitmapFactory.Options()
         op.inJustDecodeBounds = true
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, op)
-        if (op.outWidth < 1 && op.outHeight < 1) {
+        if (op.outWidth < 1 || op.outHeight < 1) {
             return SvgUtils.getSize(ByteArrayInputStream(bytes)) != null
         }
         return true

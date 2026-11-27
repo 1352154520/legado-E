@@ -1,5 +1,6 @@
 package io.legado.app.model.localBook
 
+import android.os.ParcelFileDescriptor
 import androidx.annotation.Keep
 import com.script.ScriptBindings
 import com.script.rhino.RhinoScriptEngine
@@ -10,13 +11,16 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.exception.EmptyFileException
 import io.legado.app.help.DefaultData
+import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isLocalModified
 import io.legado.app.help.config.AppConfig
 import io.legado.app.utils.EncodingDetect
+import io.legado.app.utils.ByteRangeReader
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.Utf8BomUtils
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.nio.charset.Charset
 import java.util.regex.Matcher
 import java.util.regex.Pattern
@@ -29,7 +33,7 @@ class TextFile(private var book: Book) {
     companion object {
         private val padRegex = "^[\\n\\s]+".toRegex()
         const val spaceChars = "🫅🈳🏻"
-        private const val txtBufferSize = 8 * 1024 * 1024
+        private const val txtBufferSize = 1024 * 1024
         private var textFile: TextFile? = null
 
         @Synchronized
@@ -118,39 +122,32 @@ class TextFile(private var book: Book) {
     fun getContent(chapter: BookChapter): String {
         val start = chapter.start!!
         val end = chapter.end!!
-        if (txtBuffer == null || start > bufferEnd || end < bufferStart) {
-            LocalBook.getBookInputStream(book).use { bis ->
-                bufferStart = txtBufferSize * (start / txtBufferSize)
-                txtBuffer = ByteArray(min(txtBufferSize, bis.available() - bufferStart.toInt()))
-                bufferEnd = bufferStart + txtBuffer!!.size
-                bis.skip(bufferStart)
-                bis.read(txtBuffer)
-            }
+        require(start >= 0 && end >= start && end - start <= Int.MAX_VALUE) { "无效的本地章节范围" }
+        if (txtBuffer == null || start < bufferStart || end > bufferEnd) {
+            val window = readWindow(start, maxOf(txtBufferSize, (end - start).toInt()))
+            bufferStart = start
+            bufferEnd = start + window.size
+            txtBuffer = window
         }
-
-        val count = (end - start).toInt()
-        val buffer = ByteArray(count)
-
-        @Suppress("ConvertTwoComparisonsToRangeCheck")
-        if (start < bufferEnd && end > bufferEnd || start < bufferStart && end > bufferStart) {
-            /** 章节内容在缓冲区交界处 */
-            LocalBook.getBookInputStream(book).use { bis ->
-                bis.skip(start)
-                bis.read(buffer)
-            }
-        } else {
-            /** 章节内容在缓冲区内 */
-            txtBuffer!!.copyInto(
-                buffer,
-                0,
-                (start - bufferStart).toInt(),
-                (end - bufferStart).toInt()
-            )
-        }
+        check(end <= bufferEnd) { "本地文件已变化或章节内容不完整，请刷新目录" }
+        val buffer = txtBuffer!!.copyOfRange((start - bufferStart).toInt(), (end - bufferStart).toInt())
 
         return String(buffer, charset)
             //.substringAfter(chapter.title) //之前裁切没有间隙，所以正文保留了标题，需要在这儿去掉
             .replace(padRegex, "　　")
+    }
+
+    private fun readWindow(offset: Long, limit: Int): ByteArray {
+        try {
+            BookHelp.getBookPFD(book)?.let { descriptor ->
+                ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
+                    return ByteRangeReader.read(input.channel, offset, limit)
+                }
+            }
+        } catch (_: IOException) {
+            // Some document providers return pipes instead of seekable descriptors.
+        }
+        return LocalBook.getBookInputStream(book).use { ByteRangeReader.read(it, offset, limit) }
     }
 
     /**

@@ -29,6 +29,7 @@ import io.legado.app.utils.internString
 import io.legado.app.utils.mapParallel
 import io.legado.app.utils.mapParallelSafe
 import io.legado.app.utils.onEachIndexed
+import io.legado.app.utils.splitNotBlank
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
@@ -67,6 +68,19 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
     var author: String = ""
     private var fromReadBookActivity = false
     private var oldBook: Book? = null
+    private var unsavedSearchGroup: String? = null
+    var searchGroup: String
+        get() = oldBook?.readConfig
+            ?.takeIf { it.changeSourceGroupSelected || !it.changeSourceGroup.isNullOrEmpty() }
+            ?.changeSourceGroup ?: unsavedSearchGroup.orEmpty()
+        set(value) {
+            unsavedSearchGroup = value
+            oldBook?.let { book ->
+                book.config.changeSourceGroup = value
+                book.config.changeSourceGroupSelected = true
+                execute { appDb.bookDao.saveReadConfig(book.bookUrl, book.readConfig) }
+            }
+        }
     private var screenKey: String = ""
     private var bookSourceParts = arrayListOf<BookSourcePart>()
     val totalSourceCount: Int
@@ -160,6 +174,9 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
             }
             this.fromReadBookActivity = fromReadBookActivity
             oldBook = book
+            if (unsavedSearchGroup == null) {
+                unsavedSearchGroup = bundle.getString(ChangeBookSourceDialog.ARG_INITIAL_GROUPS).orEmpty()
+            }
         }
     }
 
@@ -193,13 +210,13 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
             bookMap.clear()
             tocMapChapterCount = 0
             _changeSourceProgress.value = 0 to ""
-            val searchGroup = AppConfig.searchGroup
-            if (searchGroup.isBlank()) {
+            val selectedGroup = searchGroup
+            if (selectedGroup.isBlank()) {
                 bookSourceParts.addAll(appDb.bookSourceDao.allEnabledPart)
             } else {
-                val sources = appDb.bookSourceDao.getEnabledPartByGroup(searchGroup)
+                val sources = enabledSourcesInGroups(selectedGroup)
                 if (sources.isEmpty()) {
-                    AppConfig.searchGroup = ""
+                    searchGroup = ""
                     bookSourceParts.addAll(appDb.bookSourceDao.allEnabledPart)
                 } else {
                     bookSourceParts.addAll(sources)
@@ -396,28 +413,19 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
         }
     }
 
+    private fun enabledSourcesInGroups(groups: String): List<BookSourcePart> =
+        groups.splitNotBlank(",")
+            .flatMap(appDb.bookSourceDao::getEnabledPartByGroup)
+            .distinctBy { it.bookSourceUrl }
+            .sortedBy { it.customOrder }
+
     private fun getDbSearchBooks(): List<SearchBook> {
-        return if (screenKey.isEmpty()) {
-            if (AppConfig.changeSourceCheckAuthor) {
-                appDb.searchBookDao.changeSourceByGroup(
-                    name, author, AppConfig.searchGroup
-                )
-            } else {
-                appDb.searchBookDao.changeSourceByGroup(
-                    name, "", AppConfig.searchGroup
-                )
-            }
-        } else {
-            if (AppConfig.changeSourceCheckAuthor) {
-                appDb.searchBookDao.changeSourceSearch(
-                    name, author, screenKey, AppConfig.searchGroup
-                )
-            } else {
-                appDb.searchBookDao.changeSourceSearch(
-                    name, "", screenKey, AppConfig.searchGroup
-                )
-            }
-        }
+        val matchedAuthor = if (AppConfig.changeSourceCheckAuthor) author else ""
+        val results = appDb.searchBookDao.changeSourceSearch(name, matchedAuthor, screenKey)
+        val groups = searchGroup
+        if (groups.isBlank() || results.isEmpty()) return results
+        val origins = enabledSourcesInGroups(groups).mapTo(hashSetOf()) { it.bookSourceUrl }
+        return results.filter { it.origin in origins }
     }
 
     /**

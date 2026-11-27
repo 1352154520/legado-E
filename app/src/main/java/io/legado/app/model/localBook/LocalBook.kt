@@ -27,6 +27,7 @@ import io.legado.app.help.book.getLocalUri
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.isArchive
 import io.legado.app.help.book.isEpub
+import io.legado.app.help.book.isCbz
 import io.legado.app.help.book.isMobi
 import io.legado.app.help.book.isPdf
 import io.legado.app.help.book.isUmd
@@ -119,6 +120,7 @@ object LocalBook {
     @Throws(TocEmptyException::class)
     fun getChapterList(book: Book): ArrayList<BookChapter> {
         val chapters = when {
+            book.isCbz -> ComicFile.getChapterList(book)
             book.isEpub -> {
                 EpubFile.getChapterList(book)
             }
@@ -172,6 +174,7 @@ object LocalBook {
     fun getContent(book: Book, chapter: BookChapter): String? {
         var content = try {
             when {
+                book.isCbz -> ComicFile.getContent(book, chapter)
                 book.isEpub -> {
                     EpubFile.getContent(book, chapter)
                 }
@@ -267,16 +270,22 @@ object LocalBook {
             book.latestChapterTime = 0
             //已有书籍说明是更新,删除原有目录
             appDb.bookChapterDao.delByBook(bookUrl)
+            // Persist refreshed metadata and comic type for books imported by older builds.
+            appDb.bookDao.update(book)
         }
         return book
     }
 
     fun upBookInfo(book: Book) {
         when {
+            book.isCbz -> ComicFile.upBookInfo(book)
             book.isEpub -> EpubFile.upBookInfo(book)
             book.isUmd -> UmdFile.upBookInfo(book)
             book.isPdf -> PdfFile.upBookInfo(book)
             book.isMobi -> MobiFile.upBookInfo(book)
+        }
+        if (book.isCbz || book.isEpub) {
+            book.putVariable("localImageRevision", java.util.UUID.randomUUID().toString())
         }
     }
 

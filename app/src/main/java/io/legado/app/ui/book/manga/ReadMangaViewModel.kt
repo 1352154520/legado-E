@@ -5,7 +5,6 @@ import android.content.Intent
 import io.legado.app.R
 import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.AppLog
-import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
@@ -16,7 +15,6 @@ import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalModified
-import io.legado.app.help.book.removeType
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
@@ -66,6 +64,7 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
         }.onError {
             val msg = "初始化数据失败\n${it.localizedMessage}"
             AppLog.put(msg, it)
+            ReadManga.loadFail(msg)
         }.onFinally {
             ReadManga.saveRead()
         }
@@ -78,6 +77,7 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
         } else {
             ReadManga.resetData(book)
         }
+        ReadManga.showLoading()
         if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(book)) {
             return
         }
@@ -117,6 +117,21 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
     }
 
     private suspend fun loadChapterListAwait(book: Book): Boolean {
+        if (book.isLocal) {
+            return try {
+                val chapters = LocalBook.getChapterList(book)
+                appDb.bookChapterDao.delByBook(book.bookUrl)
+                appDb.bookChapterDao.insert(*chapters.toTypedArray())
+                appDb.bookDao.update(book)
+                ReadManga.onChapterListUpdated(book)
+                true
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("加载本地漫画目录失败", e)
+                ReadManga.mCallback?.loadFail("加载本地漫画目录失败: ${e.localizedMessage}")
+                false
+            }
+        }
         val bookSource = ReadManga.bookSource ?: return true
         val oldBook = book.copy()
         WebBook.getChapterListAwait(bookSource, book, true).onSuccess { cList ->
@@ -238,16 +253,10 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
     fun changeTo(book: Book, toc: List<BookChapter>) {
         changeSourceCoroutine?.cancel()
         changeSourceCoroutine = execute {
-            //换源中
-            ReadManga.book?.migrateTo(book, toc)
-            book.removeType(BookType.updateError)
-            ReadManga.book?.delete()
-            appDb.bookDao.insert(book)
-            appDb.bookChapterDao.insert(*toc.toTypedArray())
-            ReadManga.resetData(book)
-            ReadManga.loadContent()
+            ReadManga.changeSource(book, toc)
         }.onError {
             AppLog.put("换源失败\n$it", it, true)
+            ReadManga.loadFail("换源失败: ${it.localizedMessage}")
         }.onFinally {
             postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
         }
@@ -255,7 +264,7 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
 
     private fun checkLocalBookFileExist(book: Book): Boolean {
         try {
-            LocalBook.getBookInputStream(book)
+            LocalBook.getBookInputStream(book).close()
             return true
         } catch (_: Throwable) {
             return false

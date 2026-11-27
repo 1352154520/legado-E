@@ -1,7 +1,6 @@
 package io.legado.app.ui.widget.image
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Outline
 import android.graphics.Paint
@@ -12,37 +11,27 @@ import android.util.AttributeSet
 import android.view.View
 import android.view.ViewGroup
 import androidx.appcompat.widget.AppCompatImageView
+import androidx.core.content.withStyledAttributes
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
+import com.bumptech.glide.Glide
+import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.RequestOptions
 import com.bumptech.glide.request.target.Target
+import io.legado.app.R
 import io.legado.app.constant.AppPattern
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.model.BookCover
-import io.legado.app.utils.textHeight
-import io.legado.app.utils.toStringArray
 import android.view.ViewOutlineProvider
-import androidx.collection.LruCache
-import androidx.core.graphics.createBitmap
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.lib.theme.backgroundColor
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import splitties.init.appCtx
 
 /**
  * 封面
@@ -52,20 +41,33 @@ class CoverImageView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : AppCompatImageView(context, attrs) {
-    companion object {
-        private val nameBitmapCache by lazy { LruCache<String, Bitmap>(33) }
-        private val needNameBitmap by lazy { LruCache<String, Boolean>(99) }
+    private var tallBookCover = false
+    private var reloadCoverOnResize = false
+    private var layoutCoverRequest: RequestBuilder<Drawable>? = null
+    private var requestedCoverWidth = 0
+    private var requestedCoverHeight = 0
+
+    init {
+        context.withStyledAttributes(attrs, R.styleable.CoverImageView) {
+            tallBookCover = getBoolean(R.styleable.CoverImageView_tallBookCover, false)
+            reloadCoverOnResize = getBoolean(R.styleable.CoverImageView_reloadCoverOnResize, false)
+        }
     }
-    private var viewWidth: Float = 0f
-    private var viewHeight: Float = 0f
-    private var currentJob: Job? = null
-    private val triggerChannel = Channel<Unit>(Channel.CONFLATED)
+
+    private var showFallbackTitle = false
+    private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+    private val authorPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT
+        textAlign = Paint.Align.CENTER
+    }
+    private val fontMetrics = Paint.FontMetrics()
     var bitmapPath: String? = null
         private set
     private var name: String? = null
     private var author: String? = null
-    private var nameHeight = 0f
-    private var authorHeight = 0f
     private val drawBookName = BookCover.drawBookName
     private val drawBookAuthor by lazy { BookCover.drawBookAuthor }
 
@@ -73,7 +75,7 @@ class CoverImageView @JvmOverloads constructor(
         if (params != null) {
             val width = params.width
             if (width >= 0) {
-                params.height = width * 4 / 3
+                params.height = coverHeight(width)
             } else {
                 params.height = ViewGroup.LayoutParams.WRAP_CONTENT
             }
@@ -83,11 +85,50 @@ class CoverImageView @JvmOverloads constructor(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val measuredWidth = MeasureSpec.getSize(widthMeasureSpec)
-        val measuredHeight = measuredWidth * 4 / 3
+        val measuredHeight = coverHeight(measuredWidth)
         super.onMeasure(
             widthMeasureSpec,
             MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY)
         )
+    }
+
+    private fun coverHeight(width: Int): Int =
+        if (tallBookCover) width * 3 / 2 else width * 4 / 3
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        loadCoverAtLayoutSize()
+    }
+
+    private fun loadCoverAtLayoutSize() {
+        val request = layoutCoverRequest ?: return
+        val coverWidth = width - paddingLeft - paddingRight
+        val coverHeight = height - paddingTop - paddingBottom
+        if (coverWidth <= 0 || coverHeight <= 0 ||
+            (coverWidth == requestedCoverWidth && coverHeight == requestedCoverHeight)
+        ) return
+
+        requestedCoverWidth = coverWidth
+        requestedCoverHeight = coverHeight
+        request.clone().override(coverWidth, coverHeight).into(this)
+    }
+
+    private fun showCover(request: RequestBuilder<Drawable>) {
+        if (!reloadCoverOnResize) {
+            request.into(this)
+            return
+        }
+
+        // The grid can resize existing holders without binding the book again.
+        layoutCoverRequest = request
+        requestedCoverWidth = 0
+        requestedCoverHeight = 0
+        if (isLaidOut && !isLayoutRequested && width > 0 && height > 0) {
+            loadCoverAtLayoutSize()
+        } else {
+            Glide.with(context).clear(this)
+            setImageDrawable(BookCover.defaultDrawable)
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -102,130 +143,63 @@ class CoverImageView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!drawBookName) return
-        val currentName = this.name ?: return
-        if (AppConfig.useDefaultCover || needNameBitmap[bitmapPath.toString()] == true) {
-            val currentAuthor = this.author
-            val pathName = if (drawBookAuthor){
-                currentName + currentAuthor
-            } else {
-                currentName
+        if (!drawBookName || (!AppConfig.useDefaultCover && !showFallbackTitle)) return
+        val title = name ?: return
+        if (width <= 0 || height <= 0) return
+        val outlineColor = context.backgroundColor
+        val textColor = context.accentColor
+        val coverWidth = width.toFloat()
+        val coverHeight = height.toFloat()
+        var x = coverWidth * 0.2f
+        var y = coverHeight * 0.2f
+        var column = 0
+        var offset = 0
+        var lineHeight = setTextSize(titlePaint, coverWidth / 7, 6f)
+        val titleRight = coverWidth * if (drawBookAuthor) 0.7f else 0.92f
+        while (offset < title.length && x <= titleRight && y <= coverHeight * 0.95f) {
+            val end = offset + Character.charCount(title.codePointAt(offset))
+            drawGlyph(canvas, title, offset, end, x, y, titlePaint, outlineColor, textColor)
+            offset = end
+            y += lineHeight
+            if (y > coverHeight * 0.85f) {
+                x += titlePaint.textSize
+                column++
+                lineHeight = setTextSize(titlePaint, coverWidth / 10, 6f)
+                y = coverHeight * 0.2f + column * lineHeight
             }
-            val cacheBitmap =  nameBitmapCache[pathName + width]
-            if (cacheBitmap != null) {
-                canvas.drawBitmap(cacheBitmap, 0f, 0f, null)
-                return
-            }
-            drawNameAuthor(pathName, currentName, currentAuthor, false)
+        }
+
+        if (!drawBookAuthor) return
+        val byline = author ?: return
+        lineHeight = setTextSize(authorPaint, coverWidth / 10, 5f)
+        y = maxOf(coverHeight * 0.3f, coverHeight * 0.95f - byline.length * lineHeight)
+        offset = 0
+        while (offset < byline.length && y <= coverHeight * 0.95f) {
+            val end = offset + Character.charCount(byline.codePointAt(offset))
+            drawGlyph(canvas, byline, offset, end, coverWidth * 0.8f, y, authorPaint, outlineColor, textColor)
+            offset = end
+            y += lineHeight
         }
     }
 
-    private fun drawNameAuthor(pathName: String, name: String, author: String?, asyncAwait: Boolean = true) {
-        generateCoverAsync(pathName, name, author, asyncAwait)
-    }
-    private fun generateCoverAsync(pathName: String, name: String, author: String?, asyncAwait: Boolean) {
-        currentJob?.cancel()
-        currentJob = CoroutineScope(Dispatchers.Default).launch {
-            try {
-                if (asyncAwait) {
-                    withTimeoutOrNull(1200) {
-                        triggerChannel.receive()
-                    }
-                    ensureActive()
-                }
-                if (width == 0) {
-                    var attempts = 0
-                    do {
-                        delay(1L)
-                        attempts++
-                    } while (width == 0 && attempts < 2000)
-                }
-                ensureActive()
-                val bitmap = generateCoverBitmap(name, author)
-                ensureActive()
-                needNameBitmap.put(bitmapPath.toString(), true)
-                nameBitmapCache.put(pathName + width, bitmap)
-                invalidate()
-            } catch (_: CancellationException) {
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
+    private fun setTextSize(paint: TextPaint, size: Float, strokeRatio: Float): Float {
+        paint.textSize = size
+        paint.strokeWidth = size / strokeRatio
+        paint.getFontMetrics(fontMetrics)
+        return (fontMetrics.descent - fontMetrics.ascent).coerceAtLeast(1f)
     }
 
-    private fun generateCoverBitmap(name: String?, author: String?): Bitmap {
-        viewWidth = width.toFloat()
-        viewHeight = height.toFloat()
-        val bitmap = createBitmap(width, height)
-        val bitmapCanvas = Canvas(bitmap)
-        var startX = width * 0.2f
-        var startY = viewHeight * 0.2f
-        val backgroundColor = appCtx.backgroundColor
-        val accentColor = appCtx.accentColor
-        val namePaint = TextPaint().apply {
-            typeface = Typeface.DEFAULT_BOLD
-            isAntiAlias = true
-            textAlign = Paint.Align.CENTER
-        }
-        name?.toStringArray()?.let { name ->
-            var line = 0
-            namePaint.textSize = viewWidth / 7
-            namePaint.strokeWidth = namePaint.textSize / 6
-            name.forEachIndexed { index, char ->
-                namePaint.color = backgroundColor
-                namePaint.style = Paint.Style.STROKE
-                bitmapCanvas.drawText(char, startX, startY, namePaint)
-                namePaint.color = accentColor
-                namePaint.style = Paint.Style.FILL
-                bitmapCanvas.drawText(char, startX, startY, namePaint)
-                startY += namePaint.textHeight
-                if (startY > viewHeight * 0.9) {
-                    if ((name.size - index - 1) == 1) { //只剩一个字
-                        startY -= namePaint.textHeight / 5
-                        namePaint.textSize = viewWidth / 9
-                        return@forEachIndexed
-                    }
-                    startX += namePaint.textSize
-                    line++
-                    namePaint.textSize = viewWidth / 10
-                    startY = viewHeight * 0.2f + namePaint.textHeight * line
-                }
-                else if (startY > viewHeight * 0.8 && (name.size - index - 1) > 2) { //剩余字数大于2
-                    startX += namePaint.textSize
-                    line++
-                    namePaint.textSize = viewWidth / 10
-                    startY = viewHeight * 0.2f + namePaint.textHeight * line
-                }
-            }
-        }
-        if (!drawBookAuthor){
-            return bitmap
-        }
-        val authorPaint = TextPaint(namePaint).apply {
-            typeface = Typeface.DEFAULT
-        }
-        author?.toStringArray()?.let { author ->
-            authorPaint.textSize = viewWidth / 10
-            authorPaint.strokeWidth = authorPaint.textSize / 5
-            startX = width * 0.8f
-            startY = viewHeight * 0.95f - author.size * authorPaint.textHeight
-            startY = maxOf(startY, viewHeight * 0.3f)
-            author.forEach {
-                authorPaint.color = backgroundColor
-                authorPaint.style = Paint.Style.STROKE
-                bitmapCanvas.drawText(it, startX, startY, authorPaint)
-                authorPaint.color = accentColor
-                authorPaint.style = Paint.Style.FILL
-                bitmapCanvas.drawText(it, startX, startY, authorPaint)
-                startY += authorPaint.textHeight
-                if (startY > viewHeight * 0.95) {
-                    return@let
-                }
-            }
-        }
-        return bitmap
+    private fun drawGlyph(
+        canvas: Canvas, text: String, start: Int, end: Int, x: Float, y: Float,
+        paint: TextPaint, outlineColor: Int, textColor: Int
+    ) {
+        paint.color = outlineColor
+        paint.style = Paint.Style.STROKE
+        canvas.drawText(text, start, end, x, y, paint)
+        paint.color = textColor
+        paint.style = Paint.Style.FILL
+        canvas.drawText(text, start, end, x, y, paint)
     }
-
     fun setHeight(height: Int) {
         val width = height * 3 / 4
         minimumWidth = width
@@ -240,8 +214,8 @@ class CoverImageView @JvmOverloads constructor(
                 target: Target<Drawable>,
                 isFirstResource: Boolean
             ): Boolean {
-                triggerChannel.trySend(Unit)
-                needNameBitmap.put(bitmapPath.toString(), true)
+                showFallbackTitle = true
+                invalidate()
                 return false
             }
 
@@ -252,9 +226,7 @@ class CoverImageView @JvmOverloads constructor(
                 dataSource: DataSource,
                 isFirstResource: Boolean
             ): Boolean {
-                currentJob?.cancel()
-                currentJob = null
-                needNameBitmap.remove(bitmapPath.toString())
+                showFallbackTitle = false
                 invalidate()
                 return false
             }
@@ -291,26 +263,14 @@ class CoverImageView @JvmOverloads constructor(
         lifecycle: Lifecycle? = null,
         onLoadFinish: (() -> Unit)? = null
     ) {
-        val currentAuthor = author?.replace(AppPattern.bdRegex, "")?.trim()?.also {
-            this.author = it
-        }
-        val currentName = name?.replace(AppPattern.bdRegex, "")?.trim()?.also {
-            this.name = it
-        }
+        this.author = author?.replace(AppPattern.bdRegex, "")?.trim()
+        this.name = name?.replace(AppPattern.bdRegex, "")?.trim()
         this.bitmapPath = path
+        showFallbackTitle = path.isNullOrBlank()
+        invalidate()
         if (AppConfig.useDefaultCover) {
-            ImageLoader.load(context, BookCover.defaultDrawable)
-                .centerCrop()
-                .into(this)
+            showCover(ImageLoader.load(context, BookCover.defaultDrawable).centerCrop())
         } else {
-            if (drawBookName && currentName != null) {
-                val pathName = if (drawBookAuthor){
-                    currentName + currentAuthor
-                } else {
-                    currentName
-                }
-                drawNameAuthor(pathName, currentName, currentAuthor, true)
-            }
             var options = RequestOptions().set(OkHttpModelLoader.loadOnlyWifiOption, loadOnlyWifi)
             if (sourceOrigin != null) {
                 options = options.set(OkHttpModelLoader.sourceOriginOption, sourceOrigin)
@@ -348,16 +308,7 @@ class CoverImageView @JvmOverloads constructor(
                     }
                 })
             }
-            builder
-                .centerCrop()
-                .into(this)
+            showCover(builder.centerCrop())
         }
     }
-
-    override fun onDetachedFromWindow() {
-        currentJob?.cancel()
-        currentJob = null
-        super.onDetachedFromWindow()
-    }
-
 }

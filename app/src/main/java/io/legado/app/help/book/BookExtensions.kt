@@ -65,6 +65,12 @@ val Book.isUmd: Boolean
 val Book.isPdf: Boolean
     get() = isLocal && originName.endsWith(".pdf", true)
 
+val Book.isCbz: Boolean
+    get() = isLocal && originName.endsWith(".cbz", true)
+
+val Book.useMangaReader: Boolean
+    get() = AppConfig.showMangaUi && isImage && (!isLocal || isCbz || isEpub)
+
 val Book.isMobi: Boolean
     get() = isLocal && (originName.endsWith(".mobi", true) ||
             originName.endsWith(".azw3", true) ||
@@ -386,4 +392,19 @@ fun tryParesExportFileName(jsStr: String): Boolean {
         RhinoScriptEngine.eval(jsStr, bindings)
         true
     }.getOrDefault(false)
+}
+
+private val cbzChapterPageSuffix = Regex(""" · 共\d+页（全书\d+\s*[-–]\s*\d+\s*页）$""")
+private val cbzRangeTotalSuffix = Regex("""^(第 \d+–\d+ 页) / 共 \d+ 页$""")
+private val cbzIntroPageCount = Regex("""^共 \d+ 页（含封面）。(?=按漫画原书签目录读取。|按每段最多 \d+ 页读取。)""")
+
+fun Book.cbzChapterDisplayTitle(title: String?): String? {
+    if (!isCbz || AppConfig.showCbzTocPageCounts) return title
+    return title?.replace(cbzChapterPageSuffix, "")?.replace(cbzRangeTotalSuffix, "$1")
+}
+
+fun Book.cbzDisplayIntro(): String? {
+    val text = getDisplayIntro()
+    if (!isCbz || AppConfig.showCbzTocPageCounts || !customIntro.isNullOrEmpty()) return text
+    return text?.replace(cbzIntroPageCount, "")
 }

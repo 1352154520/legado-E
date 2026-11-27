@@ -70,6 +70,9 @@ object ChapterProvider {
     var visibleWidth = 0
         private set
 
+    var rightPageStart = 0
+        private set
+
     @JvmStatic
     var visibleHeight = 0
         private set
@@ -141,6 +144,7 @@ object ChapterProvider {
     }
 
     private var upViewSizeRunnable: Runnable? = null
+    private var wideTabletLandscape = false
 
     init {
         upStyle()
@@ -281,22 +285,21 @@ object ChapterProvider {
     /**
      * 更新View尺寸
      */
-    fun upViewSize(width: Int, height: Int) {
+    fun upViewSize(width: Int, height: Int, wideTablet: Boolean) {
         if (width <= 0 || height <= 0) {
             return
         }
-        if (width != viewWidth || height != viewHeight) {
-            if (width == viewWidth) {
-                upViewSizeRunnable = handler.postDelayed(300) {
-                    upViewSizeRunnable = null
-                    notifyViewSizeChange(width, height)
-                }
-            } else {
+        upViewSizeRunnable?.let(handler::removeCallbacks)
+        upViewSizeRunnable = null
+        val orientationChanged = (width > height) != (viewWidth > viewHeight)
+        if (width != viewWidth || orientationChanged || wideTablet != wideTabletLandscape) {
+            wideTabletLandscape = wideTablet
+            notifyViewSizeChange(width, height)
+        } else if (height != viewHeight) {
+            upViewSizeRunnable = handler.postDelayed(300) {
+                upViewSizeRunnable = null
                 notifyViewSizeChange(width, height)
             }
-        } else if (upViewSizeRunnable != null) {
-            handler.removeCallbacks(upViewSizeRunnable!!)
-            upViewSizeRunnable = null
         }
     }
 
@@ -311,8 +314,7 @@ object ChapterProvider {
      * 更新绘制尺寸
      */
     fun upLayout() {
-        when (AppConfig.doublePageHorizontal) {
-            "0" -> doublePage = false
+        when (ReadBook.book?.readConfig?.doublePageMode ?: AppConfig.doublePageHorizontal) {
             "1" -> doublePage = true
             "2" -> {
                 doublePage = (viewWidth > viewHeight)
@@ -323,6 +325,7 @@ object ChapterProvider {
                 doublePage = (viewWidth > viewHeight || appCtx.isPad)
                         && ReadBook.pageAnim() != 3
             }
+            else -> doublePage = false
         }
 
         if (viewWidth <= 0 || viewHeight <= 0) {
@@ -333,17 +336,18 @@ object ChapterProvider {
         paddingTop = ReadBookConfig.paddingTop.dpToPx()
         paddingRight = ReadBookConfig.paddingRight.dpToPx()
         paddingBottom = ReadBookConfig.paddingBottom.dpToPx()
-        visibleWidth = if (doublePage) {
-            viewWidth / 2 - paddingLeft - paddingRight
-        } else {
-            viewWidth - paddingLeft - paddingRight
+        if (!doublePage && wideTabletLandscape) {
+            val extra = (viewWidth - paddingLeft - paddingRight - 760.dpToPx()).coerceAtLeast(0) / 2
+            paddingLeft += extra
+            paddingRight += extra
         }
+        updateColumnWidths()
         //留1dp画最后一行下划线
         visibleHeight = viewHeight - paddingTop - paddingBottom
         visibleRight = viewWidth - paddingRight
         visibleBottom = paddingTop + visibleHeight
 
-        if (paddingLeft >= visibleRight || paddingTop >= visibleBottom) {
+        if (visibleWidth <= 0 || paddingTop >= visibleBottom) {
             AppLog.put("边距设置过大，请重新设置", toast = true)
             setFallbackLayout()
         }
@@ -357,16 +361,27 @@ object ChapterProvider {
 
     }
 
+    private fun updateColumnWidths() {
+        val center = viewWidth / 2
+        rightPageStart = center + paddingLeft
+        visibleWidth = when {
+            doublePage && viewWidth > viewHeight -> {
+                val innerMargin = (if (wideTabletLandscape) 12 else 6).dpToPx()
+                val columnWidth = center - maxOf(paddingLeft, paddingRight) - innerMargin
+                rightPageStart = viewWidth - paddingRight - columnWidth
+                columnWidth
+            }
+            doublePage -> center - paddingLeft - paddingRight
+            else -> viewWidth - paddingLeft - paddingRight
+        }
+    }
+
     private fun setFallbackLayout() {
         paddingLeft = 20.dpToPx()
         paddingTop = 5.dpToPx()
         paddingRight = 20.dpToPx()
         paddingBottom = 5.dpToPx()
-        visibleWidth = if (doublePage) {
-            viewWidth / 2 - paddingLeft - paddingRight
-        } else {
-            viewWidth - paddingLeft - paddingRight
-        }
+        updateColumnWidths()
         //留1dp画最后一行下划线
         visibleHeight = viewHeight - paddingTop - paddingBottom
         visibleRight = viewWidth - paddingRight

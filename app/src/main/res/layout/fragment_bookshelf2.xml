@@ -11,8 +11,10 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         app:attachToActivity="false"
+        app:contentInsetStart="16dp"
         app:layout_constraintTop_toTopOf="parent"
-        app:title="@string/bookshelf" />
+        app:title="@string/bookshelf"
+        app:titleTextAppearance="@style/BookshelfTitle" />
 
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/refresh_layout"

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="cbz_toc_page_counts">Show CBZ chapter page counts</string>
     <!--App-->
     <string name="app_name">Legado</string>
     <string name="app_name_a">Legado·A</string>
@@ -64,6 +65,10 @@
     <string name="layout_grid4">Grid-4</string>
     <string name="layout_grid5">Grid-5</string>
     <string name="layout_grid6">Grid-6</string>
+    <string name="layout_grid_auto">Automatic grid</string>
+    <string name="layout_grid_custom">Custom columns</string>
+    <string name="bookshelf_portrait_columns">Portrait columns</string>
+    <string name="bookshelf_landscape_columns">Landscape columns</string>
     <string name="bookshelf_layout">Layout</string>
     <string name="view">View</string>
     <string name="book_library">Library</string>

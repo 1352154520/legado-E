@@ -47,6 +47,11 @@ android {
         }
     }
     defaultConfig {
+        def applicationIcon = project.findProperty('LEGADO_APPLICATION_ICON') ?: 'ic_launcher'
+        if (!(applicationIcon ==~ /ic_launcher|launcher[1-7]/)) {
+            throw new GradleException("Unsupported application icon: ${applicationIcon}")
+        }
+        manifestPlaceholders.put('application_icon', "@mipmap/${applicationIcon}".toString())
         applicationId "io.legado.app"
         minSdk 21
         targetSdk 36
@@ -77,7 +82,8 @@ android {
             if (project.hasProperty("RELEASE_STORE_FILE")) {
                 signingConfig signingConfigs.myConfig
             }
-            applicationIdSuffix '.release'
+            applicationIdSuffix(project.findProperty('LEGADO_RELEASE_SUFFIX') ?: '.release')
+            versionNameSuffix(project.findProperty('LEGADO_RELEASE_VERSION_SUFFIX') ?: '')
             if (getApplicationIdSuffix() == '.releaseA') {
                 manifestPlaceholders.put("app_name", "@string/app_name_a")
             } else if (getApplicationIdSuffix() == '.releaseS') {
@@ -140,6 +146,7 @@ android {
     }
     packaging {
         resources.excludes.add('META-INF/*')
+        jniLibs.useLegacyPackaging = true
         jniLibs.excludes.add('lib/*/librtmp-jni.so')
     }
 
@@ -161,11 +168,14 @@ android {
 }
 
 dependencies {
+    implementation files('libs/jna-5.17.0.jar')
     //compileOnly "com.android.tools.build:gradle:$agp_version"
     //noinspection GradleDependency,GradlePackageUpdate
     //coreLibraryDesugaring('com.android.tools:desugar_jdk_libs_nio:2.0.4')
     coreLibraryDesugaring(libs.desugar)
     testImplementation(libs.junit)
+    // 16 KB page-compatible CPU inference, gated to Android 24+ at every entry point.
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
     androidTestImplementation(libs.bundles.androidTest)
     //kotlin
     //noinspection GradleDependency,DifferentStdlibGradleVersion

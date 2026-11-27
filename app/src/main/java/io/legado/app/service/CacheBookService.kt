@@ -1,6 +1,7 @@
 package io.legado.app.service
 
 import android.content.Intent
+import android.os.Process
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
@@ -43,7 +44,12 @@ class CacheBookService : BaseService() {
 
     private val threadCount = AppConfig.threadCount
     private var cachePool =
-        Executors.newFixedThreadPool(min(threadCount, AppConst.MAX_THREAD)).asCoroutineDispatcher()
+        Executors.newFixedThreadPool(min(threadCount, AppConst.MAX_THREAD)) { worker ->
+            Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                worker.run()
+            }, "Legado-offline-download")
+        }.asCoroutineDispatcher()
     private var downloadJob: Job? = null
     private var notificationContent = appCtx.getString(R.string.service_starting)
     private var mutex = Mutex()
@@ -68,9 +74,11 @@ class CacheBookService : BaseService() {
         lifecycleScope.launch {
             while (isActive) {
                 delay(1000)
-                notificationContent = CacheBook.downloadSummary
-                upCacheBookNotification()
-                postEvent(EventBus.UP_DOWNLOAD, "")
+                val summary = CacheBook.downloadSummary
+                if (summary != notificationContent) {
+                    notificationContent = summary
+                    upCacheBookNotification()
+                }
             }
         }
     }

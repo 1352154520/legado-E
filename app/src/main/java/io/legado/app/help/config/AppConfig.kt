@@ -27,6 +27,12 @@ import java.net.InetAddress
 
 @Suppress("MemberVisibilityCanBePrivate", "ConstPropertyName")
 object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
+    var showCbzTocPageCounts: Boolean
+        get() = appCtx.getPrefBoolean("showCbzTocPageCounts", true)
+        set(value) {
+            appCtx.putPrefBoolean("showCbzTocPageCounts", value)
+        }
+
     val isCronet = appCtx.getPrefBoolean(PreferKey.cronet)
     var useAntiAlias = appCtx.getPrefBoolean(PreferKey.antiAlias)
     var userAgent: String = getPrefUserAgent()
@@ -236,10 +242,29 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.bookGroupStyle, value)
         }
 
+    const val BOOKSHELF_LAYOUT_AUTO = 7
+    const val BOOKSHELF_LAYOUT_CUSTOM = 8
+    val bookshelfColumnOptions = 2..10
+
     var bookshelfLayout: Int
-        get() = appCtx.getPrefInt(PreferKey.bookshelfLayout, 0)
+        get() = appCtx.getPrefInt(PreferKey.bookshelfLayout, BOOKSHELF_LAYOUT_AUTO)
+            .takeIf { it in 0..BOOKSHELF_LAYOUT_CUSTOM } ?: BOOKSHELF_LAYOUT_AUTO
         set(value) {
             appCtx.putPrefInt(PreferKey.bookshelfLayout, value)
+        }
+
+    var bookshelfPortraitColumns: Int
+        get() = appCtx.getPrefInt(PreferKey.bookshelfPortraitColumns, 4)
+            .coerceIn(bookshelfColumnOptions)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.bookshelfPortraitColumns, value)
+        }
+
+    var bookshelfLandscapeColumns: Int
+        get() = appCtx.getPrefInt(PreferKey.bookshelfLandscapeColumns, 6)
+            .coerceIn(bookshelfColumnOptions)
+        set(value) {
+            appCtx.putPrefInt(PreferKey.bookshelfLandscapeColumns, value)
         }
 
     var saveTabPosition: Int
@@ -564,7 +589,18 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.pauseReadAloudWhilePhoneCalls, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.pauseReadAloudWhilePhoneCalls, value)
 
-    val onlyLatestBackup get() = appCtx.getPrefBoolean(PreferKey.onlyLatestBackup, true)
+    val backupKeepCount: Int
+        get() {
+            readBackupKeepCount(PreferKey.backupKeepCount)?.let { return it }
+            val local = readBackupKeepCount(PreferKey.localBackupKeepCount)
+                ?: if (appCtx.getPrefBoolean(PreferKey.onlyLatestBackup, true)) 1 else 0
+            val cloud = readBackupKeepCount(PreferKey.cloudBackupKeepCount) ?: 0
+            // Preserve the more generous limit until the user chooses a shared value.
+            return if (local == 0 || cloud == 0) 0 else maxOf(local, cloud)
+        }
+
+    private fun readBackupKeepCount(key: String) = appCtx.getPrefString(key)?.toIntOrNull()
+        ?.takeIf { it in 0..100 }
 
     val autoCheckNewBackup get() = appCtx.getPrefBoolean(PreferKey.autoCheckNewBackup, true)
 
@@ -706,6 +742,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.disableMangaScale, value)
         }
 
+    var mangaSuperResolution: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.mangaSuperResolution, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.mangaSuperResolution, value)
+
     var disableMangaPageAnim: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.disableMangaPageAnim, false)
         set(value) {
@@ -714,9 +754,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     //漫画预加载数量
     var mangaPreDownloadNum
-        get() = appCtx.getPrefInt(PreferKey.mangaPreDownloadNum, 10)
+        get() = appCtx.getPrefInt(PreferKey.mangaPreDownloadNum, 3).coerceIn(0, 3)
         set(value) {
-            appCtx.putPrefInt(PreferKey.mangaPreDownloadNum, value)
+            appCtx.putPrefInt(PreferKey.mangaPreDownloadNum, value.coerceIn(0, 3))
         }
 
     //点击翻页

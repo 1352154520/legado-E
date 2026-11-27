@@ -466,7 +466,18 @@ data class Book(
         var openCredits: Int = 0,       //音频片头
         var closeCredits: Int = 0,       //音频片尾
         var playMode: Int = 0,           //音频播放模式
-        var playSpeed: Float = 1.0f      //音频播放速度
+        var playSpeed: Float = 1.0f,     //音频播放速度
+        var changeSourceGroup: String = "", // 本书的换源分组，不影响普通搜索
+        var mangaNpuHybrid: Boolean = false,
+        var mangaSuperResolution: Boolean = false, // 本书的漫画 AI 超分开关
+        var changeSourceGroupSelected: Boolean = false, // 区分默认值与手动选择的全部分组
+        var doublePageMode: String? = null,
+        var enableMangaHorizontalScroll: Boolean? = null,
+        var disableHorizontalPageSnap: Boolean? = null,
+        var disableMangaPageAnim: Boolean? = null,
+        var hideMangaTitle: Boolean? = null,
+        var disableMangaScale: Boolean? = null,
+        var disableClickScroll: Boolean? = null,
     ) : Parcelable
 
     class Converters {

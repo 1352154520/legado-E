@@ -8,6 +8,7 @@ import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import androidx.core.animation.doOnEnd
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -32,7 +33,6 @@ class WebtoonRecyclerView @JvmOverloads constructor(
     private var firstVisibleItemPosition = 0
     private var lastVisibleItemPosition = 0
     private var currentScale = DEFAULT_RATE
-    private var mLastCenterViewPosition = 0
 
     private var mPreScrollListener: IComicPreScroll? = null
     private var mNestedPreScrollListener: IComicPreScroll? = null
@@ -47,7 +47,7 @@ class WebtoonRecyclerView @JvmOverloads constructor(
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         halfWidth = MeasureSpec.getSize(widthSpec) / 2
         halfHeight = MeasureSpec.getSize(heightSpec) / 2
-        if (!heightSet) {
+        if (!heightSet || layoutParams.height == ViewGroup.LayoutParams.MATCH_PARENT) {
             originalHeight = MeasureSpec.getSize(heightSpec)
             heightSet = true
         }
@@ -66,8 +66,7 @@ class WebtoonRecyclerView @JvmOverloads constructor(
         firstVisibleItemPosition = layoutManager.findFirstVisibleItemPosition()
 
         val position = findCenterViewPosition()
-        if (position != NO_POSITION && position != mLastCenterViewPosition) {
-            mLastCenterViewPosition = position
+        if (position != NO_POSITION) {
             mPreScrollListener?.onPreScrollListener(this, dx, dy, position)
         }
     }
@@ -173,7 +172,43 @@ class WebtoonRecyclerView @JvmOverloads constructor(
     }
 
     fun resetZoom() {
+        if (layoutParams.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+            restoreViewport()
+            return
+        }
+        if (currentScale == DEFAULT_RATE) return
         zoom(currentScale, DEFAULT_RATE, x, 0f, y, 0f)
+    }
+
+    private fun restoreViewport() {
+        stopScroll()
+        val manager = layoutManager as? LinearLayoutManager
+        val viewport = parent as? ViewGroup
+        val vertical = manager?.orientation != HORIZONTAL
+        val viewportCenter = if (vertical) {
+            (viewport?.height ?: originalHeight) / 2f
+        } else {
+            (viewport?.width ?: width) / 2f
+        }
+        val pivot = if (vertical) pivotY else pivotX
+        val origin = if (vertical) y else x
+        val anchor = pivot + (viewportCenter - origin - pivot) / currentScale
+        val child = if (vertical) findChildViewUnder(width / 2f, anchor)
+        else findChildViewUnder(anchor, height / 2f)
+        val position = child?.let(::getChildAdapterPosition) ?: NO_POSITION
+        val childStart = if (vertical) child?.top else child?.left
+        val offset = childStart?.let { (viewportCenter - (anchor - it)).toInt() }
+
+        currentScale = DEFAULT_RATE
+        setScaleRate(DEFAULT_RATE)
+        translationX = 0f
+        translationY = 0f
+        layoutParams.height = ViewGroup.LayoutParams.MATCH_PARENT
+        if (position != NO_POSITION && offset != null) {
+            val padding = if (vertical) paddingTop else paddingLeft
+            manager?.scrollToPositionWithOffset(position, offset - padding)
+        }
+        requestLayout()
     }
 
     private fun zoomScrollBy(dx: Int, dy: Int) {
@@ -202,9 +237,9 @@ class WebtoonRecyclerView @JvmOverloads constructor(
         layoutParams.height = if (currentScale < 1) {
             (originalHeight / currentScale).toInt()
         } else {
-            originalHeight
+            ViewGroup.LayoutParams.MATCH_PARENT
         }
-        halfHeight = layoutParams.height / 2
+        halfHeight = if (currentScale < 1) layoutParams.height / 2 else originalHeight / 2
 
         if (currentScale != DEFAULT_RATE) {
             x = getPositionX(x)
@@ -244,7 +279,7 @@ class WebtoonRecyclerView @JvmOverloads constructor(
         fun onDoubleTapConfirmed(ev: MotionEvent) {
             if (!isZooming && doubleTapZoom) {
                 if (scaleX != DEFAULT_RATE) {
-                    zoom(currentScale, DEFAULT_RATE, x, 0f, y, 0f)
+                    resetZoom()
                 } else {
                     val toScale = 2f
                     val toX = (halfWidth - ev.x) * (toScale - 1)

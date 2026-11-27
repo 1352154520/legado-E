@@ -229,8 +229,9 @@ class MangaMenu @JvmOverloads constructor(
 
     fun upSeekBar(value: Int, count: Int) {
         binding.seekReadPage.apply {
-            max = count.minus(1)
-            progress = value
+            max = (count - 1).coerceAtLeast(0)
+            progress = value.coerceIn(0, max)
+            isEnabled = count > 1
         }
     }
 

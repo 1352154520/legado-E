@@ -12,6 +12,11 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.LinearLayout
 import androidx.preference.Preference
+import androidx.preference.ListPreference
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import io.legado.app.data.appDb
 import io.legado.app.R
 import io.legado.app.base.BasePrefDialogFragment
 import io.legado.app.constant.EventBus
@@ -84,6 +89,21 @@ class MoreConfigDialog : BasePrefDialogFragment() {
         @SuppressLint("RestrictedApi")
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             addPreferencesFromResource(R.xml.pref_config_read)
+            ReadBook.book?.let { book ->
+                findPreference<ListPreference>(PreferKey.doublePageHorizontal)?.apply {
+                    isPersistent = false
+                    value = book.readConfig?.doublePageMode ?: AppConfig.doublePageHorizontal ?: "0"
+                    setOnPreferenceChangeListener { _, selection ->
+                        book.config.doublePageMode = selection as String
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            appDb.bookDao.saveReadConfig(book.bookUrl, book.readConfig)
+                        }
+                        ChapterProvider.upLayout()
+                        ReadBook.loadContent(false)
+                        true
+                    }
+                }
+            }
             upPreferenceSummary(PreferKey.pageTouchSlop, slopSquare.toString())
             if (!CanvasRecorderFactory.isSupport) {
                 removePref(PreferKey.optimizeRender)

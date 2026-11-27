@@ -115,7 +115,9 @@ object BackupConfig {
             ignoreThemeConfig && themePrefKeys.contains(key) -> false
             ignoreCoverConfig && coverPrefKeys.contains(key) -> false
             PreferKey.themeMode == key && ignoreThemeMode -> false
-            PreferKey.bookshelfLayout == key && ignoreBookshelfLayout -> false
+            ignoreBookshelfLayout && (key == PreferKey.bookshelfLayout ||
+                key == PreferKey.bookshelfPortraitColumns ||
+                key == PreferKey.bookshelfLandscapeColumns) -> false
             PreferKey.showRss == key && ignoreShowRss -> false
             PreferKey.threadCount == key && ignoreThreadCount -> false
             else -> true

@@ -14,7 +14,6 @@ import androidx.recyclerview.widget.AsyncListDiffer
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewbinding.ViewBinding
-import com.bumptech.glide.Glide
 import com.bumptech.glide.ListPreloader.PreloadModelProvider
 import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.load.resource.bitmap.BitmapTransformation
@@ -22,7 +21,6 @@ import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.base.adapter.RecyclerAdapter.Companion.TYPE_FOOTER_VIEW
 import io.legado.app.databinding.ItemBookMangaEdgeBinding
 import io.legado.app.databinding.ItemBookMangaPageBinding
-import io.legado.app.help.glide.progress.ProgressManager
 import io.legado.app.model.BookCover
 import io.legado.app.model.ReadManga
 import io.legado.app.ui.book.manga.config.MangaColorFilterConfig
@@ -51,9 +49,9 @@ class MangaAdapter(private val context: Context) :
     private val mDiffCallback: DiffUtil.ItemCallback<Any> = object : DiffUtil.ItemCallback<Any>() {
         override fun areItemsTheSame(oldItem: Any, newItem: Any): Boolean {
             return if (oldItem is ReaderLoading && newItem is ReaderLoading) {
-                newItem.mMessage == oldItem.mMessage
+                oldItem.chapterIndex == newItem.chapterIndex && oldItem.index == newItem.index
             } else if (oldItem is MangaPage && newItem is MangaPage) {
-                oldItem.mImageUrl == newItem.mImageUrl
+                oldItem.chapterIndex == newItem.chapterIndex && oldItem.index == newItem.index
             } else false
         }
 
@@ -93,7 +91,7 @@ class MangaAdapter(private val context: Context) :
                 binding.flProgress
             )
             binding.retry.setOnClickListener {
-                val item = mDiffer.currentList[layoutPosition]
+                val item = getItem(bindingAdapterPosition)
                 if (item is MangaPage) {
                     val isLastImage = item.imageCount > 0 && item.index == item.imageCount - 1
                     loadImageWithRetry(
@@ -184,10 +182,7 @@ class MangaAdapter(private val context: Context) :
                 vh.itemView.updateLayoutParams<ViewGroup.LayoutParams> {
                     height = MATCH_PARENT
                 }
-                Glide.with(context).clear(vh.binding.image)
-                if (vh.binding.image.tag is String) {
-                    ProgressManager.removeListener(vh.binding.image.tag as String)
-                }
+                vh.recycleImage()
             }
         }
     }
@@ -216,6 +211,11 @@ class MangaAdapter(private val context: Context) :
      */
     fun getActualItemCount() = getItems().size
 
+    fun refreshSuperResolution() {
+        // Keep the list and its scroll anchor while rebinding the existing pages.
+        notifyItemRangeChanged(0, getActualItemCount(), Unit)
+    }
+
     @Synchronized
     fun removeFooterView(footer: ((parent: ViewGroup) -> ViewBinding)) {
         kotlin.runCatching {
@@ -236,6 +236,7 @@ class MangaAdapter(private val context: Context) :
 
     override fun getPreloadRequestBuilder(item: Any): RequestBuilder<*>? {
         if (item is MangaPage) {
+            if (item.mImageUrl.startsWith("data:", ignoreCase = true)) return null
             return BookCover.preloadManga(
                 context,
                 item.mImageUrl,
@@ -257,14 +258,14 @@ class MangaAdapter(private val context: Context) :
         } else {
             mTransformation = null
         }
-        notifyItemRangeChanged(0, itemCount)
+        notifyItemRangeChanged(0, itemCount, Unit)
     }
 
     fun updateThreshold(mangaEInkThreshold: Int) {
         if (currentMangaEInkThreshold != mangaEInkThreshold) {
             currentMangaEInkThreshold = mangaEInkThreshold
             mTransformation = EpaperTransformation(currentMangaEInkThreshold)
-            notifyItemRangeChanged(0, itemCount)
+            notifyItemRangeChanged(0, itemCount, Unit)
         }
     }
 
@@ -275,6 +276,6 @@ class MangaAdapter(private val context: Context) :
         } else {
             null
         }
-        notifyItemRangeChanged(0, itemCount)
+        notifyItemRangeChanged(0, itemCount, Unit)
     }
 }

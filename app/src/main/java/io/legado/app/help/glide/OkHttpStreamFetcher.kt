@@ -22,6 +22,8 @@ import io.legado.app.utils.isWifiConnect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.Request
 import okhttp3.Response
@@ -42,18 +44,38 @@ class OkHttpStreamFetcher(
     private var callback: DataFetcher.DataCallback<in InputStream>? = null
     private var source: BaseSource? = null
     private val manga = options.get(OkHttpModelLoader.mangaOption) == true
+    private val mangaBook = if (manga) {
+        ReadManga.book?.takeIf { it.origin == options.get(OkHttpModelLoader.sourceOriginOption) }
+    } else null
     private val coroutineContext = SupervisorJob()
     private val coroutineScope = CoroutineScope(coroutineContext)
     private lateinit var analyzedUrl: GlideUrl
+    @Volatile private var cancelled = false
 
     @Volatile
     private var call: Call? = null
 
     companion object {
         private val failUrl = hashSetOf<String>()
+        private val mangaLoads = MangaLoadLimiter()
     }
 
     override fun loadData(priority: Priority, callback: DataFetcher.DataCallback<in InputStream>) {
+        if (manga) {
+            coroutineScope.launch(IO) {
+                mangaLoads.withLoad(background = priority == Priority.LOW) {
+                    if (cancelled) return@withLoad
+                    startLoad(callback)
+                    // Retain the slot through decryption and Glide's stream decoding.
+                    awaitCancellation()
+                }
+            }
+        } else {
+            startLoad(callback)
+        }
+    }
+
+    private fun startLoad(callback: DataFetcher.DataCallback<in InputStream>) {
         if (failUrl.contains(url.toStringUrl())) {
             callback.onLoadFailed(NoStackTraceException("跳过加载失败的图片"))
             return
@@ -64,38 +86,45 @@ class OkHttpStreamFetcher(
             return
         }
 
-        options.get(OkHttpModelLoader.sourceOriginOption)?.let { sourceUrl ->
-            source = SourceHelp.getSource(sourceUrl)
-        }
+        try {
+            options.get(OkHttpModelLoader.sourceOriginOption)?.let { sourceUrl ->
+                source = SourceHelp.getSource(sourceUrl)
+            }
 
-        analyzedUrl = AnalyzeUrl(
-            url.toString(),
-            source = source,
-            coroutineContext = coroutineContext
-        ).getGlideUrl()
+            analyzedUrl = AnalyzeUrl(
+                url.toString(),
+                source = source,
+                ruleData = mangaBook,
+                coroutineContext = coroutineContext
+            ).getGlideUrl()
 
-        val requestBuilder = Request.Builder().url(analyzedUrl.toStringUrl())
-        requestBuilder.addHeaders(analyzedUrl.headers)
-        val request: Request = requestBuilder.build()
-        this.callback = callback
-        call = if (manga) {
-            okHttpClientManga.newCall(request)
-        } else {
-            okHttpClient.newCall(request)
+            val requestBuilder = Request.Builder().url(analyzedUrl.toStringUrl())
+            requestBuilder.addHeaders(analyzedUrl.headers)
+            val request: Request = requestBuilder.build()
+            this.callback = callback
+            call = if (manga) {
+                okHttpClientManga.newCall(request)
+            } else {
+                okHttpClient.newCall(request)
+            }
+            call?.let { if (cancelled) it.cancel() else it.enqueue(this) }
+        } catch (e: Exception) {
+            callback.onLoadFailed(e)
         }
-        call?.enqueue(this)
     }
 
     override fun cleanup() {
+        cancelled = true
+        callback = null
+        coroutineContext.cancel()
         kotlin.runCatching {
             stream?.close()
         }
-        responseBody?.close()
-        coroutineContext.cancel()
-        callback = null
+        runCatching { responseBody?.close() }
     }
 
     override fun cancel() {
+        cancelled = true
         call?.cancel()
         coroutineContext.cancel()
     }
@@ -113,6 +142,10 @@ class OkHttpStreamFetcher(
     }
 
     override fun onResponse(call: Call, response: Response) {
+        if (cancelled) {
+            response.close()
+            return
+        }
         responseBody = response.body
         if (!response.isSuccessful) {
             if (!manga) {
@@ -133,7 +166,7 @@ class OkHttpStreamFetcher(
                         responseBody!!.bytes(),
                         isCover = false,
                         source,
-                        ReadManga.book
+                        mangaBook
                     )?.inputStream()
                 } else {
                     ImageUtils.decode(
@@ -143,6 +176,9 @@ class OkHttpStreamFetcher(
                 }
             }
             onStreamReady(decodeResult)
+        }.onError { error ->
+            responseBody?.close()
+            callback?.onLoadFailed(error as? Exception ?: IOException("图片解码失败", error))
         }
     }
 

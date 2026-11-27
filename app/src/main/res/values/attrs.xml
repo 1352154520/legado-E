@@ -3,6 +3,10 @@
 
     <attr name="radius" format="dimension" />
     <attr name="isBottomBackground" format="boolean" />
+    <declare-styleable name="CoverImageView">
+        <attr name="tallBookCover" format="boolean" />
+        <attr name="reloadCoverOnResize" format="boolean" />
+    </declare-styleable>
     <attr name="themeMode" format="enum">
         <enum name="dark" value="1" />
         <enum name="light" value="2" />

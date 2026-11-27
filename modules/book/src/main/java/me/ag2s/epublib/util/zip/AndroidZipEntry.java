@@ -25,8 +25,8 @@ public class AndroidZipEntry implements ZipConstants, Cloneable {
 
     private final String name;
     private final int nameLen;
-    private int size;
-    private int compressedSize;
+    private long size;
+    private long compressedSize;
     private int crc;
     private int dostime;
     private short known = 0;
@@ -35,7 +35,7 @@ public class AndroidZipEntry implements ZipConstants, Cloneable {
     private String comment = null;
 
     int flags;              /* used by ZipOutputStream */
-    int offset;             /* used by ZipFile and ZipOutputStream */
+    long offset;            /* ZIP64 local header offset */
 
 
     /**
@@ -80,6 +80,8 @@ public class AndroidZipEntry implements ZipConstants, Cloneable {
         method = e.method;
         extra = e.extra;
         comment = e.comment;
+        offset = e.offset;
+        flags = e.flags;
     }
 
     final void setDOSTime(int dostime) {
@@ -183,12 +185,12 @@ public class AndroidZipEntry implements ZipConstants, Cloneable {
     /**
      * Sets the size of the uncompressed data.
      *
-     * @throws IllegalArgumentException if size is not in 0..0xffffffffL
+     * @throws IllegalArgumentException if size is negative
      */
     public void setSize(long size) {
-        if ((size & 0xffffffff00000000L) != 0)
+        if (size < 0)
             throw new IllegalArgumentException();
-        this.size = (int) size;
+        this.size = size;
         this.known |= KNOWN_SIZE;
     }
 
@@ -198,18 +200,18 @@ public class AndroidZipEntry implements ZipConstants, Cloneable {
      * @return the size or -1 if unknown.
      */
     public long getSize() {
-        return (known & KNOWN_SIZE) != 0 ? size & 0xffffffffL : -1L;
+        return (known & KNOWN_SIZE) != 0 ? size : -1L;
     }
 
     /**
      * Sets the size of the compressed data.
      *
-     * @throws IllegalArgumentException if size is not in 0..0xffffffffL
+     * @throws IllegalArgumentException if compressed size is negative
      */
     public void setCompressedSize(long csize) {
-        if ((csize & 0xffffffff00000000L) != 0)
+        if (csize < 0)
             throw new IllegalArgumentException();
-        this.compressedSize = (int) csize;
+        this.compressedSize = csize;
         this.known |= KNOWN_CSIZE;
     }
 
@@ -219,7 +221,7 @@ public class AndroidZipEntry implements ZipConstants, Cloneable {
      * @return the size or -1 if unknown.
      */
     public long getCompressedSize() {
-        return (known & KNOWN_CSIZE) != 0 ? compressedSize & 0xffffffffL : -1L;
+        return (known & KNOWN_CSIZE) != 0 ? compressedSize : -1L;
     }
 
     /**

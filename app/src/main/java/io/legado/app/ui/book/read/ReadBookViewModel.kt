@@ -1,5 +1,9 @@
 package io.legado.app.ui.book.read
 
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
+import kotlinx.coroutines.Dispatchers.Main
+import kotlinx.coroutines.withContext
+
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -123,6 +127,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadBook.resetData(book)
         }
         isInitFinish = true
+        withContext(Main) { ChapterProvider.upLayout() }
         if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(book)) {
             return
         }

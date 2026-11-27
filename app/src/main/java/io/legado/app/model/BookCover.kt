@@ -4,28 +4,34 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.os.Build
 import androidx.annotation.Keep
 import com.bumptech.glide.Glide
+import com.bumptech.glide.Priority
 import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.Transformation
 import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.load.resource.bitmap.CenterCrop
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.RequestOptions
 import com.bumptech.glide.request.target.Target
-import com.bumptech.glide.request.target.Target.SIZE_ORIGINAL
+import com.bumptech.glide.signature.ObjectKey
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.Book
 import io.legado.app.help.CacheManager
 import io.legado.app.help.DefaultData
+import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.BlurTransformation
 import io.legado.app.help.glide.ImageLoader
+import io.legado.app.help.glide.MangaSuperResolutionTransformation
 import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setCoroutineContext
@@ -35,6 +41,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefString
+import io.legado.app.utils.isAbsUrl
 import kotlinx.coroutines.currentCoroutineContext
 import splitties.init.appCtx
 import java.io.File
@@ -135,23 +142,66 @@ object BookCover {
         loadOnlyWifi: Boolean = false,
         sourceOrigin: String? = null,
         transformation: Transformation<Bitmap>? = null,
+        listener: RequestListener<Drawable>? = null,
+        prefetchCancelled: (() -> Boolean)? = null,
+        onEnhancementPending: ((Boolean) -> Unit)? = null,
+        visibleCancelled: (() -> Boolean)? = null,
     ): RequestBuilder<Drawable> {
-        var options = RequestOptions().set(OkHttpModelLoader.loadOnlyWifiOption, loadOnlyWifi)
-            .set(OkHttpModelLoader.mangaOption, true)
-        if (sourceOrigin != null) {
-            options = options.set(OkHttpModelLoader.sourceOriginOption, sourceOrigin)
+        val embeddedImage = path?.startsWith("data:", ignoreCase = true) == true
+        val vectorImage = path?.substringBefore('?')?.substringBefore(",{")?.endsWith(".svg", ignoreCase = true) == true
+        val embeddedSvg = embeddedImage && path?.startsWith("data:image/svg", ignoreCase = true) == true
+        val superResolution = !embeddedSvg && !vectorImage &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && ReadManga.superResolutionEnabled
+        val imagePath = if (embeddedImage) path else cachedMangaPath(path, sourceOrigin)
+        val original = ImageLoader.load(context, imagePath)
+            .apply(mangaOptions(loadOnlyWifi, sourceOrigin, imagePath.isAbsUrl()))
+            .override(context.resources.displayMetrics.widthPixels.coerceAtMost(1440), 8192)
+            .downsample(DownsampleStrategy.CENTER_INSIDE)
+            .disallowHardwareConfig()
+            .diskCacheStrategy(if (embeddedImage) DiskCacheStrategy.RESOURCE else DiskCacheStrategy.ALL)
+        if (transformation != null) original.transform(transformation)
+        if (!superResolution) return if (listener == null) original else original.addListener(listener)
+        val ai = MangaSuperResolutionTransformation(prefetchCancelled, transformation, visibleCancelled)
+        // The original can use the resource cache. AI results use their own bounded
+        // cache so a temporary fallback is never saved as an enhanced image.
+        val enhanced = original.clone().priority(Priority.LOW)
+            .skipMemoryCache(true)
+            .diskCacheStrategy(DiskCacheStrategy.DATA)
+        enhanced.transform(ai)
+        if (prefetchCancelled != null) return enhanced
+        if (onEnhancementPending != null) {
+            onEnhancementPending(true)
+            enhanced.addListener(object : RequestListener<Drawable> {
+                override fun onLoadFailed(
+                    e: GlideException?, model: Any?, target: Target<Drawable>, isFirstResource: Boolean
+                ): Boolean {
+                    onEnhancementPending(false)
+                    return false
+                }
+
+                override fun onResourceReady(
+                    resource: Drawable, model: Any, target: Target<Drawable>?,
+                    dataSource: DataSource, isFirstResource: Boolean
+                ): Boolean {
+                    onEnhancementPending(false)
+                    return false
+                }
+            })
         }
-        return ImageLoader.load(context, path)
-            .apply(options)
-            .override(context.resources.displayMetrics.widthPixels, SIZE_ORIGINAL)
-            .diskCacheStrategy(DiskCacheStrategy.ALL)
-            .skipMemoryCache(true).let {
-                if (transformation != null) {
-                    it.transform(transformation)
-                } else {
-                    it
+        if (listener != null) {
+            var failedRequests = 0
+            val pairedListener = object : RequestListener<Drawable> by listener {
+                override fun onLoadFailed(
+                    e: GlideException?, model: Any?, target: Target<Drawable>, isFirstResource: Boolean
+                ): Boolean {
+                    failedRequests++
+                    return failedRequests < 2 || listener.onLoadFailed(e, model, target, isFirstResource)
                 }
             }
+            original.addListener(pairedListener)
+            enhanced.addListener(pairedListener)
+        }
+        return enhanced.thumbnail(original.priority(Priority.HIGH))
     }
 
     fun preloadManga(
@@ -159,16 +209,35 @@ object BookCover {
         path: String?,
         loadOnlyWifi: Boolean = false,
         sourceOrigin: String? = null,
-    ): RequestBuilder<File?> {
-        var options = RequestOptions().set(OkHttpModelLoader.loadOnlyWifiOption, loadOnlyWifi)
-            .set(OkHttpModelLoader.mangaOption, true)
-        if (sourceOrigin != null) {
-            options = options.set(OkHttpModelLoader.sourceOriginOption, sourceOrigin)
-        }
+    ): RequestBuilder<File?>? {
+        val imagePath = cachedMangaPath(path, sourceOrigin)
+        if (!imagePath.isAbsUrl()) return null
         return Glide.with(context)
             .downloadOnly()
-            .apply(options)
-            .load(path)
+            .priority(Priority.LOW)
+            .apply(mangaOptions(loadOnlyWifi, sourceOrigin, networkImage = true))
+            .load(imagePath)
+    }
+
+    private fun mangaOptions(loadOnlyWifi: Boolean, sourceOrigin: String?, networkImage: Boolean): RequestOptions {
+        val options = RequestOptions().set(OkHttpModelLoader.loadOnlyWifiOption, loadOnlyWifi)
+            .set(OkHttpModelLoader.mangaOption, true)
+        if (sourceOrigin != null) {
+            options.set(OkHttpModelLoader.sourceOriginOption, sourceOrigin)
+        }
+        if (networkImage) {
+            val bookUrl = ReadManga.book?.takeIf { it.origin == sourceOrigin }?.bookUrl.orEmpty()
+            val origin = sourceOrigin.orEmpty()
+            options.signature(ObjectKey("manga:${origin.length}:$origin$bookUrl"))
+        }
+        return options
+    }
+
+    private fun cachedMangaPath(path: String?, origin: String?): String? {
+        if (path.isNullOrBlank()) return path
+        val book = ReadManga.book?.takeIf { !it.isLocal && it.origin == origin } ?: return path
+        val file = BookHelp.getImage(book, path)
+        return if (file.isFile && file.length() > 0L) file.absolutePath else path
     }
 
     /**

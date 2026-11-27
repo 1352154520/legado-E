@@ -141,6 +141,9 @@ cn.hutool.core.util.**{*;}
 -keepnames class * extends java.lang.Throwable
 -keepclassmembernames,allowobfuscation class * extends java.lang.Throwable{*;}
 
+# ONNX Runtime JNI names must survive R8.
+-keep class ai.onnxruntime.** { *; }
+
 # Sora Editor
 -keep class org.eclipse.tm4e.** { *; }
 -keep class org.joni.** { *; }
@@ -170,3 +173,8 @@ cn.hutool.core.util.**{*;}
     public <init>(android.content.Context, android.util.AttributeSet);
     public <init>(android.content.Context, android.util.AttributeSet, int);
 }
+
+-keep class com.sun.jna.** { *; }
+-dontwarn java.awt.**
+-dontwarn javax.swing.**
+-dontwarn java.lang.ref.Cleaner*

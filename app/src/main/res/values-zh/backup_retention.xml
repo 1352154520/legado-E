@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_keep_count">备份保留数量</string>
+    <string name="backup_retention_summary">本地和 WebDAV 各自保留此数量。新备份成功后，才会清理当前设备超出数量的旧备份。</string>
+    <string name="backup_local_success_cloud_failed">本地备份已保存，WebDAV 上传失败\n%s</string>
+    <string name="backup_cloud_offline">网络未连接</string>
+    <string-array name="backup_keep_counts">
+        <item>1 份</item><item>3 份</item><item>5 份</item><item>10 份</item>
+        <item>20 份</item><item>50 份</item><item>100 份</item><item>不限数量</item>
+    </string-array>
+</resources>

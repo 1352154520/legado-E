@@ -1,5 +1,7 @@
 package io.legado.app.ui.main.bookshelf.style1.books
 
+import io.legado.app.help.book.cbzChapterDisplayTitle
+
 import android.content.Context
 import android.os.Bundle
 import android.view.ViewGroup
@@ -37,8 +39,8 @@ class BooksAdapterList2(
         if (payloads.isEmpty()) {
             tvName.text = item.name
             tvAuthor.text = item.author
-            tvRead.text = item.durChapterTitle
-            tvLast.text = item.latestChapterTitle
+            tvRead.text = item.cbzChapterDisplayTitle(item.durChapterTitle)
+            tvLast.text = item.cbzChapterDisplayTitle(item.latestChapterTitle)
             ivCover.load(item, false)
             upRefresh(binding, item)
             upLastUpdateTime(binding, item)
@@ -49,8 +51,8 @@ class BooksAdapterList2(
                     when (it) {
                         "name" -> tvName.text = item.name
                         "author" -> tvAuthor.text = item.author
-                        "dur" -> tvRead.text = item.durChapterTitle
-                        "last" -> tvLast.text = item.latestChapterTitle
+                        "dur" -> tvRead.text = item.cbzChapterDisplayTitle(item.durChapterTitle)
+                        "last" -> tvLast.text = item.cbzChapterDisplayTitle(item.latestChapterTitle)
                         "cover" -> ivCover.load(
                             item,
                             false,

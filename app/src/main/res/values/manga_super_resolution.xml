@@ -1,0 +1,6 @@
+<resources>
+    <string name="manga_super_resolution">AI super resolution (up to 2×)</string>
+    <string name="manga_super_resolution_unsupported">AI super resolution (Android 7+ required)</string>
+    <string name="manga_super_resolution_description">Prioritize the current page and enhance the next three pages in the background. The output scale is 1.25×, 1.5×, or 2× depending on image size and available memory. SVGs and images outside these limits use regular rendering.</string>
+    <string name="manga_super_resolution_processing">AI processing…</string>
+</resources>

@@ -2,24 +2,31 @@
 
 package io.legado.app.ui.main
 
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.text.format.DateUtils
 import android.view.MenuItem
 import android.view.ViewGroup
 import androidx.activity.addCallback
 import androidx.activity.viewModels
-import androidx.core.view.get
+import androidx.core.graphics.ColorUtils.blendARGB
+import androidx.core.view.isVisible
 import androidx.core.view.postDelayed
+import androidx.core.view.updateLayoutParams
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.FragmentStatePagerAdapter
 import androidx.lifecycle.lifecycleScope
 import androidx.viewpager.widget.ViewPager
-import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.navigation.NavigationBarView
+import com.google.android.material.shape.MaterialShapeDrawable
 import io.legado.app.BuildConfig
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppConst.appInfo
+import io.legado.app.constant.AppConst.sysElevation
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ActivityMainBinding
@@ -32,7 +39,11 @@ import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.alert
+import io.legado.app.lib.theme.accentColor
+import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.primaryColor
+import io.legado.app.lib.theme.transparentNavBar
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.about.CrashLogsDialog
 import io.legado.app.ui.association.ImportBookSourceDialog
@@ -44,6 +55,7 @@ import io.legado.app.ui.main.bookshelf.style2.BookshelfFragment2
 import io.legado.app.ui.main.explore.ExploreFragment
 import io.legado.app.ui.main.my.MyFragment
 import io.legado.app.ui.main.rss.RssFragment
+import io.legado.app.ui.widget.TitleBar
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.ui.widget.text.BadgeView
 import io.legado.app.utils.isCreated
@@ -53,6 +65,7 @@ import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
+import io.legado.app.utils.updateTabletLayout
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
@@ -75,8 +88,8 @@ import kotlin.time.Duration.Companion.hours
  */
 @Suppress("PrivatePropertyName")
 class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
-    BottomNavigationView.OnNavigationItemSelectedListener,
-    BottomNavigationView.OnNavigationItemReselectedListener,
+    NavigationBarView.OnItemSelectedListener,
+    NavigationBarView.OnItemReselectedListener,
     MainViewModel.CallBack {
 
     override val binding by viewBinding(ActivityMainBinding::inflate)
@@ -95,10 +108,14 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private var bottomMenuCount = 4
     private val EXIT_INTERVAL = 2000L
     private val realPositions = arrayOf(idBookshelf, idExplore, idRss, idMy)
+    private val navigationItemIds = intArrayOf(
+        R.id.menu_bookshelf, R.id.menu_discovery, R.id.menu_rss, R.id.menu_my_config
+    )
     private val adapter by lazy {
         TabFragmentPageAdapter(supportFragmentManager)
     }
     private var onUpBooksBadgeView: BadgeView? = null
+    private var updatedBookCount = 0
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         upBottomMenu()
@@ -159,21 +176,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
     }
 
-    override fun onNavigationItemSelected(item: MenuItem): Boolean = binding.run {
-        when (item.itemId) {
-            R.id.menu_bookshelf ->
-                viewPagerMain.setCurrentItem(0, false)
-
-            R.id.menu_discovery ->
-                viewPagerMain.setCurrentItem(realPositions.indexOf(idExplore), false)
-
-            R.id.menu_rss ->
-                viewPagerMain.setCurrentItem(realPositions.indexOf(idRss), false)
-
-            R.id.menu_my_config ->
-                viewPagerMain.setCurrentItem(realPositions.indexOf(idMy), false)
-        }
-        return false
+    override fun onNavigationItemSelected(item: MenuItem): Boolean {
+        val position = realPositions.indexOf(navigationItemIds.indexOf(item.itemId))
+        if (position !in 0 until bottomMenuCount) return false
+        binding.viewPagerMain.setCurrentItem(position, false)
+        return true
     }
 
     override fun onNavigationItemReselected(item: MenuItem) {
@@ -201,15 +208,67 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         viewPagerMain.offscreenPageLimit = 3
         viewPagerMain.adapter = adapter
         viewPagerMain.addOnPageChangeListener(PageChangeCallback())
-        bottomNavigationView.setOnNavigationItemSelectedListener(this@MainActivity)
-        bottomNavigationView.setOnNavigationItemReselectedListener(this@MainActivity)
+        for (navigation in listOf(bottomNavigationView, mainNavigationRail)) {
+            navigation.setOnItemSelectedListener(this@MainActivity)
+            navigation.setOnItemReselectedListener(this@MainActivity)
+        }
+        val railSurface = if (transparentNavBar) backgroundColor else bottomBackground
+        mainNavigationRail.setBackgroundColor(
+            if (transparentNavBar) Color.TRANSPARENT else railSurface
+        )
+        mainNavigationRail.itemIconTintList = bottomNavigationView.itemIconTintList
+        mainNavigationRail.itemTextColor = bottomNavigationView.itemTextColor
+        mainNavigationRail.itemActiveIndicatorColor =
+            ColorStateList.valueOf(blendARGB(railSurface, accentColor, 0.20f))
+        mainNavigationRail.isItemActiveIndicatorEnabled = !AppConfig.isEInkMode
         if (AppConfig.isEInkMode) {
             bottomNavigationView.setBackgroundResource(R.drawable.bg_eink_border_top)
         }
         bottomNavigationView.setOnApplyWindowInsetsListenerCompat { view, windowInsets ->
+            if (!view.isVisible) return@setOnApplyWindowInsetsListenerCompat windowInsets
             val height = windowInsets.navigationBarHeight
             view.bottomPadding = height
             windowInsets.inset(0, 0, 0, height)
+        }
+        root.updateTabletLayout { width, _ ->
+            val density = resources.displayMetrics.density
+            val showRail = width > root.height && width >= 600 * density &&
+                root.height >= 480 * density
+            val changed = mainNavigationRail.isVisible != showRail
+            if (changed) {
+                mainNavigationRail.isVisible = showRail
+                railHeaderFill.isVisible = showRail
+                bottomNavigationView.isVisible = !showRail
+                updateRailHeader()
+                root.requestApplyInsets()
+            }
+            changed
+        }
+        root.viewTreeObserver.addOnGlobalLayoutListener { updateRailHeader() }
+    }
+
+    private fun updateRailHeader(): Unit = binding.run {
+        val wide = mainNavigationRail.isVisible
+        val current = fragmentMap[getFragmentId(viewPagerMain.currentItem)]
+        val titleBar = current?.view
+            ?.findViewById<TitleBar>(R.id.title_bar) ?: return@run
+        val titleBarZ = if (wide && AppConfig.elevation == sysElevation) 0f else titleBar.elevation
+        if (titleBar.z != titleBarZ) titleBar.z = titleBarZ
+        if (!wide) return@run
+        val height = titleBar.height
+        if (height <= 0) return@run
+        if (railHeaderFill.layoutParams.height != height) {
+            railHeaderFill.updateLayoutParams { this.height = height }
+        }
+        val titleBackground = titleBar.background
+        val color = when (titleBackground) {
+            is ColorDrawable -> titleBackground.color
+            is MaterialShapeDrawable -> titleBackground.fillColor
+                ?.getColorForState(titleBar.drawableState, primaryColor) ?: primaryColor
+            else -> if (AppConfig.isEInkMode || transparentNavBar) backgroundColor else primaryColor
+        }
+        if ((railHeaderFill.background as? ColorDrawable)?.color != color) {
+            railHeaderFill.setBackgroundColor(color)
         }
     }
 
@@ -364,10 +423,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     override fun observeLiveBus() {
         viewModel.onUpBooksLiveData.observe(this) {
-            if (onUpBooksBadgeView == null) {
-                onUpBooksBadgeView = binding.bottomNavigationView.addBadgeView(0)
-            }
-            onUpBooksBadgeView!!.setBadgeCount(it)
+            updatedBookCount = it
+            updateBookshelfBadge()
         }
         observeEvent<String>(EventBus.RECREATE) {
             recreate()
@@ -378,11 +435,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                     bottomNavigationView.menu.clear()
                     bottomNavigationView.inflateMenu(R.menu.main_bnv)
                     onUpBooksBadgeView = null
+                    updateBookshelfBadge()
                 }
                 upBottomMenu()
                 if (it) {
                     viewPagerMain.setCurrentItem(bottomMenuCount - 1, false)
                 }
+                syncNavigationSelection(viewPagerMain.currentItem)
             }
         }
         observeEvent<String>(PreferKey.threadCount) {
@@ -390,12 +449,26 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
     }
 
+    private fun updateBookshelfBadge() = binding.run {
+        if (onUpBooksBadgeView == null && updatedBookCount > 0) {
+            onUpBooksBadgeView = bottomNavigationView.addBadgeView(0)
+        }
+        onUpBooksBadgeView?.setBadgeCount(updatedBookCount)
+        if (updatedBookCount > 0) {
+            mainNavigationRail.getOrCreateBadge(R.id.menu_bookshelf).number = updatedBookCount
+        } else {
+            mainNavigationRail.removeBadge(R.id.menu_bookshelf)
+        }
+    }
+
     private fun upBottomMenu() {
         val showDiscovery = AppConfig.showDiscovery
         val showRss = AppConfig.showRSS
-        binding.bottomNavigationView.menu.let { menu ->
-            menu.findItem(R.id.menu_discovery).isVisible = showDiscovery
-            menu.findItem(R.id.menu_rss).isVisible = showRss
+        binding.run {
+            for (navigation in listOf(bottomNavigationView, mainNavigationRail)) {
+                navigation.menu.findItem(R.id.menu_discovery).isVisible = showDiscovery
+                navigation.menu.findItem(R.id.menu_rss).isVisible = showRss
+            }
         }
         var index = 0
         if (showDiscovery) {
@@ -439,9 +512,16 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
         override fun onPageSelected(position: Int) {
             pagePosition = position
-            binding.bottomNavigationView.menu[realPositions[position]].isChecked = true
+            syncNavigationSelection(position)
         }
 
+    }
+
+    private fun syncNavigationSelection(position: Int) {
+        val itemId = navigationItemIds[realPositions[position]]
+        binding.bottomNavigationView.menu.findItem(itemId).isChecked = true
+        binding.mainNavigationRail.menu.findItem(itemId).isChecked = true
+        binding.root.post { updateRailHeader() }
     }
 
     @Suppress("DEPRECATION")

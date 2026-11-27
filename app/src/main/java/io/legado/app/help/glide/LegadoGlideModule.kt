@@ -21,6 +21,10 @@ import java.io.InputStream
 class LegadoGlideModule : AppGlideModule() {
 
     override fun registerComponents(context: Context, glide: Glide, registry: Registry) {
+        registry.prepend(Registry.BUCKET_BITMAP, InputStream::class.java,
+            android.graphics.Bitmap::class.java, MangaSvgDecoder(glide.bitmapPool))
+        registry.prepend(android.net.Uri::class.java, InputStream::class.java,
+            LocalMangaImageLoader.Factory())
         registry.replace(
             GlideUrl::class.java,
             InputStream::class.java,

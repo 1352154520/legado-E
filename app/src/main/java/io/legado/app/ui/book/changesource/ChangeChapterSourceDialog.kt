@@ -88,14 +88,14 @@ class ChangeChapterSourceDialog() : BaseDialogFragment(R.layout.dialog_chapter_c
     private var searchBook: SearchBook? = null
     private val searchFinishCallback: (isEmpty: Boolean) -> Unit = {
         if (it) {
-            val searchGroup = AppConfig.searchGroup
+            val searchGroup = viewModel.searchGroup
             if (searchGroup.isNotEmpty()) {
                 lifecycleScope.launch {
                     context?.alert("搜索结果为空") {
                         setMessage("${searchGroup}分组搜索结果为空,是否切换到全部分组")
                         noButton()
                         yesButton {
-                            AppConfig.searchGroup = ""
+                            viewModel.searchGroup = ""
                             upGroupMenu()
                             viewModel.startSearch()
                         }
@@ -279,9 +279,9 @@ class ChangeChapterSourceDialog() : BaseDialogFragment(R.layout.dialog_chapter_c
             else -> if (item?.groupId == R.id.source_group && !item.isChecked) {
                 item.isChecked = true
                 if (item.title.toString() == getString(R.string.all_source)) {
-                    AppConfig.searchGroup = ""
+                    viewModel.searchGroup = ""
                 } else {
-                    AppConfig.searchGroup = item.title.toString()
+                    viewModel.searchGroup = item.title.toString()
                 }
                 lifecycleScope.launch(IO) {
                     viewModel.stopSearch()
@@ -376,7 +376,7 @@ class ChangeChapterSourceDialog() : BaseDialogFragment(R.layout.dialog_chapter_c
      */
     private fun upGroupMenu() {
         binding.toolBar.menu.findItem(R.id.menu_group)?.subMenu?.transaction { menu ->
-            val selectedGroup = AppConfig.searchGroup
+            val selectedGroup = viewModel.searchGroup
             menu.removeGroup(R.id.source_group)
             val allItem = menu.add(R.id.source_group, Menu.NONE, Menu.NONE, R.string.all_source)
             var hasSelectedGroup = false

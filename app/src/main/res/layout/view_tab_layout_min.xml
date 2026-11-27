@@ -3,10 +3,11 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/tab_layout"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:theme="?attr/actionBarStyle"
+    android:layout_height="48dp"
     android:background="@android:color/transparent"
+    app:tabContentStart="4dp"
     app:tabBackground="@android:color/transparent"
-    app:tabRippleColor="@android:color/transparent"
+    app:tabGravity="start"
+    app:tabMode="scrollable"
     app:tabMaxWidth="100dp"
-    app:tabMinWidth="10dp" />
+    app:tabMinWidth="48dp" />

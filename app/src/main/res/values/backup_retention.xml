@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_keep_count">Backup retention</string>
+    <string name="backup_retention_summary">Local storage and WebDAV each keep this many backups. Older backups for this device are removed after a new backup succeeds.</string>
+    <string name="backup_local_success_cloud_failed">Local backup saved. WebDAV upload failed.\n%s</string>
+    <string name="backup_cloud_offline">No network connection</string>
+    <string-array name="backup_keep_counts">
+        <item>1 backup</item><item>3 backups</item><item>5 backups</item><item>10 backups</item>
+        <item>20 backups</item><item>50 backups</item><item>100 backups</item><item>Unlimited</item>
+    </string-array>
+    <string-array name="backup_keep_count_values" translatable="false">
+        <item>1</item><item>3</item><item>5</item><item>10</item>
+        <item>20</item><item>50</item><item>100</item><item>0</item>
+    </string-array>
+</resources>

@@ -3,8 +3,9 @@ package io.legado.app.ui.main.bookshelf
 import android.annotation.SuppressLint
 import android.view.Menu
 import android.view.MenuItem
-import android.view.View
+import android.widget.ArrayAdapter
 import androidx.core.view.indices
+import androidx.core.view.isVisible
 import androidx.fragment.app.activityViewModels
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.LiveData
@@ -167,7 +168,7 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
     @SuppressLint("InflateParams")
     fun configBookshelf() {
         alert(titleResource = R.string.bookshelf_layout) {
-            var bookshelfLayout = AppConfig.bookshelfLayout
+            val bookshelfLayout = AppConfig.bookshelfLayout
             var bookshelfSort = AppConfig.bookshelfSort
             var showBookname = AppConfig.showBookname
             val alertBinding =
@@ -175,10 +176,6 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
                     .apply {
                         if (AppConfig.bookGroupStyle !in 0..<spGroupStyle.count) {
                             AppConfig.bookGroupStyle = 0
-                        }
-                        if (bookshelfLayout !in rgLayout.indices) {
-                            bookshelfLayout = 0
-                            AppConfig.bookshelfLayout = 0
                         }
                         if (bookshelfSort !in rgSort.indices) {
                             bookshelfSort = 0
@@ -195,12 +192,24 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
                         swShowBookshelfFastScroller.isChecked = AppConfig.showBookshelfFastScroller
                         rgLayout.checkByIndex(bookshelfLayout)
                         rgbLayout.checkByIndex(showBookname)
-                        if (bookshelfLayout < 2) {
-                            bookNameChoice.visibility = View.GONE
+                        val columns = AppConfig.bookshelfColumnOptions
+                        val columnsAdapter = ArrayAdapter(
+                            requireContext(),
+                            android.R.layout.simple_spinner_item,
+                            columns.map(Int::toString)
+                        ).apply {
+                            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
                         }
-                        rgLayout.setOnCheckedChangeListener { group, checkedId ->
+                        spPortraitColumns.adapter = columnsAdapter
+                        spLandscapeColumns.adapter = columnsAdapter
+                        spPortraitColumns.setSelection(AppConfig.bookshelfPortraitColumns - columns.first)
+                        spLandscapeColumns.setSelection(AppConfig.bookshelfLandscapeColumns - columns.first)
+                        bookNameChoice.isVisible = bookshelfLayout >= 2
+                        customColumns.isVisible = bookshelfLayout == AppConfig.BOOKSHELF_LAYOUT_CUSTOM
+                        rgLayout.setOnCheckedChangeListener { group, _ ->
                             val index = group.getCheckedIndex()
-                            bookNameChoice.visibility = if (index > 1) View.VISIBLE else View.GONE
+                            bookNameChoice.isVisible = index >= 2
+                            customColumns.isVisible = index == AppConfig.BOOKSHELF_LAYOUT_CUSTOM
                         }
                         rgSort.checkByIndex(bookshelfSort)
                         margin.progress = AppConfig.bookshelfMargin
@@ -242,9 +251,22 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
                         AppConfig.bookshelfSort = rgSort.getCheckedIndex()
                         upSort()
                     }
-                    if (bookshelfLayout != rgLayout.getCheckedIndex()) {
-                        AppConfig.bookshelfLayout = rgLayout.getCheckedIndex()
-                        if (AppConfig.bookshelfLayout < 2) {
+                    val selectedLayout = rgLayout.getCheckedIndex()
+                    if (selectedLayout == AppConfig.BOOKSHELF_LAYOUT_CUSTOM) {
+                        val minColumns = AppConfig.bookshelfColumnOptions.first
+                        val portraitColumns = minColumns + spPortraitColumns.selectedItemPosition
+                        val landscapeColumns = minColumns + spLandscapeColumns.selectedItemPosition
+                        if (portraitColumns != AppConfig.bookshelfPortraitColumns ||
+                            landscapeColumns != AppConfig.bookshelfLandscapeColumns
+                        ) {
+                            AppConfig.bookshelfPortraitColumns = portraitColumns
+                            AppConfig.bookshelfLandscapeColumns = landscapeColumns
+                            recreate = true
+                        }
+                    }
+                    if (bookshelfLayout != selectedLayout) {
+                        AppConfig.bookshelfLayout = selectedLayout
+                        if (selectedLayout < 2) {
                             activityViewModel.booksGridRecycledViewPool.clear()
                         } else {
                             activityViewModel.booksListRecycledViewPool.clear()

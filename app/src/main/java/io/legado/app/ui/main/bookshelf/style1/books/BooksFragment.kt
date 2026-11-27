@@ -28,6 +28,7 @@ import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.main.MainViewModel
+import io.legado.app.ui.main.bookshelf.adaptBookshelfWidth
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.flowWithLifecycleAndDatabaseChangeFirst
 import io.legado.app.utils.observeEvent
@@ -65,6 +66,17 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books),
     private val binding by viewBinding(FragmentBooksBinding::bind)
     private val activityViewModel by activityViewModels<MainViewModel>()
     private val bookshelfLayout by lazy { AppConfig.bookshelfLayout }
+    private var showCbzPageCounts = AppConfig.showCbzTocPageCounts
+
+    override fun onResume() {
+        super.onResume()
+        val showPageCounts = AppConfig.showCbzTocPageCounts
+        if (showCbzPageCounts != showPageCounts) {
+            showCbzPageCounts = showPageCounts
+            booksAdapter.notifyDataSetChanged()
+        }
+    }
+
     private val booksAdapter: BaseBooksAdapter<*> by lazy {
         when (bookshelfLayout) {
             0 -> {
@@ -90,7 +102,6 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books),
     private var onlyUpdateRead = false
     private val bookshelfMargin by lazy { AppConfig.bookshelfMargin }
     private var itemCount = 0
-    private var totalRows = 0
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         arguments?.let {
@@ -114,13 +125,15 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books),
             activityViewModel.upToc(booksAdapter.getItems(), onlyUpdateRead)
         }
         if (bookshelfLayout >= 2) {
-            binding.rvBookshelf.layoutManager = GridLayoutManager(context, bookshelfLayout)
+            val columns = if (bookshelfLayout >= AppConfig.BOOKSHELF_LAYOUT_AUTO) 3 else bookshelfLayout
+            binding.rvBookshelf.layoutManager = GridLayoutManager(context, columns)
             binding.rvBookshelf.setRecycledViewPool(activityViewModel.booksGridRecycledViewPool)
         } else {
             binding.rvBookshelf.layoutManager = LinearLayoutManager(context)
             binding.rvBookshelf.setRecycledViewPool(activityViewModel.booksListRecycledViewPool)
         }
         booksAdapter.stateRestorationPolicy = StateRestorationPolicy.PREVENT_WHEN_EMPTY
+        binding.rvBookshelf.adaptBookshelfWidth(bookshelfLayout)
         binding.rvBookshelf.adapter = booksAdapter
         /**
          * 应该是当初没有使用override val keepScrollPosition = true 加的代码
@@ -154,14 +167,16 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books),
                 state: RecyclerView.State
             ) {
                 val position = parent.getChildAdapterPosition(view)
-                if (bookshelfLayout >= 2) {
-                    val spanCount = bookshelfLayout
+                if (position == RecyclerView.NO_POSITION) return
+                val spanCount = (parent.layoutManager as? GridLayoutManager)?.spanCount ?: 1
+                if (spanCount >= 2) {
+                    val lastRow = (state.itemCount - 1) / spanCount
                     val rowIndex = position / spanCount
                     when (rowIndex) {
                         0 -> { //第一行加额外上边距
                             outRect.set(bookshelfMargin, bookshelfMargin + 24, bookshelfMargin, bookshelfMargin)
                         }
-                        totalRows - 1 -> { //最后一行加额外下边距
+                        lastRow -> { //最后一行加额外下边距
                             outRect.set(bookshelfMargin, bookshelfMargin, bookshelfMargin, bookshelfMargin + 24)
                         }
                         else -> {
@@ -173,7 +188,7 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books),
                         0 -> {
                             outRect.set(0, bookshelfMargin + 24, 0, bookshelfMargin)
                         }
-                        itemCount - 1 -> {
+                        state.itemCount - 1 -> {
                             outRect.set(0, bookshelfMargin, 0, bookshelfMargin + 24)
                         }
                         else -> {
@@ -245,10 +260,6 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books),
                 AppLog.put("书架更新出错", it)
             }.conflate().flowOn(Dispatchers.Default).collect { list ->
                 itemCount = list.size
-                val spanCount = bookshelfLayout
-                if (spanCount >= 2) {
-                    totalRows = if (itemCount % spanCount == 0) itemCount / spanCount else itemCount / spanCount + 1
-                }
                 binding.tvEmptyMsg.isGone = itemCount > 0
                 binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
                 booksAdapter.setItems(list)

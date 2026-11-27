@@ -2,6 +2,7 @@ package io.legado.app.constant
 
 @Suppress("ConstPropertyName")
 object PreferKey {
+    const val mangaSuperResolution = "mangaSuperResolution"
     const val language = "language"
     const val fontScale = "fontScale"
     const val themeMode = "themeMode"
@@ -44,6 +45,8 @@ object PreferKey {
     const val enableReview = "enableReview"
     const val showRss = "showRss"
     const val bookshelfLayout = "bookshelfLayout"
+    const val bookshelfPortraitColumns = "bookshelfPortraitColumns"
+    const val bookshelfLandscapeColumns = "bookshelfLandscapeColumns"
     const val bookshelfSort = "bookshelfSort"
     const val bookExportFileName = "bookExportFileName"
     const val bookImportFileName = "bookImportFileName"
@@ -157,6 +160,9 @@ object PreferKey {
     const val showWaitUpCount = "showWaitUpCount"
     const val clearWebViewData = "clearWebViewData"
     const val onlyLatestBackup = "onlyLatestBackup"
+    const val backupKeepCount = "backupKeepCount"
+    const val localBackupKeepCount = "localBackupKeepCount"
+    const val cloudBackupKeepCount = "cloudBackupKeepCount"
     const val brightnessVwPos = "brightnessVwPos"
     const val shrinkDatabase = "shrinkDatabase"
     const val batchChangeSourceDelay = "batchChangeSourceDelay"

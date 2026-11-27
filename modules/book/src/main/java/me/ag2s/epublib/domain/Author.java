@@ -43,6 +43,10 @@ public class Author implements Serializable {
         this.lastname = lastname;
     }
 
+    public String getDisplayName() {
+        return (firstname + " " + lastname).trim();
+    }
+
 
     @Override
     @SuppressWarnings("NullableProblems")

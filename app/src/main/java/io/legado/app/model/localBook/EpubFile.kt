@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.os.ParcelFileDescriptor
 import android.text.TextUtils
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.BookType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
@@ -24,11 +25,11 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Parser
-import org.jsoup.select.Elements
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.FilterInputStream
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.Charset
@@ -41,6 +42,7 @@ class EpubFile(var book: Book) {
         @Synchronized
         private fun getEFile(book: Book): EpubFile {
             if (eFile == null || eFile?.book?.bookUrl != book.bookUrl) {
+                eFile?.retire()
                 eFile = EpubFile(book)
                 //对于Epub文件默认不启用替换
                 //io.legado.app.data.entities.Book getUseReplaceRule
@@ -70,15 +72,26 @@ class EpubFile(var book: Book) {
 
         @Synchronized
         override fun upBookInfo(book: Book) {
+            clear()
             return getEFile(book).upBookInfo()
         }
 
+        @Synchronized
         fun clear() {
+            eFile?.retire()
             eFile = null
         }
     }
 
     private var mCharset: Charset = Charset.defaultCharset()
+    private var activeImageStreams = 0
+    private var retired = false
+
+    @Synchronized
+    private fun retire() {
+        retired = true
+        if (activeImageStreams == 0) fileDescriptor?.close()
+    }
 
     /**
      *持有引用，避免被回收
@@ -99,6 +112,14 @@ class EpubFile(var book: Book) {
             return field
         }
 
+    private val contentIndex: Map<String, Int> by lazy {
+        buildMap {
+            epubBookContents?.forEachIndexed { index, resource ->
+                if (!containsKey(resource.href)) put(resource.href, index)
+            }
+        }
+    }
+
     init {
         upBookCover(true)
     }
@@ -118,6 +139,8 @@ class EpubFile(var book: Book) {
 
 
         }.onFailure {
+            runCatching { fileDescriptor?.close() }
+            fileDescriptor = null
             AppLog.put("读取Epub文件失败\n${it.localizedMessage}", it)
             it.printOnDebug()
         }.getOrThrow()
@@ -131,17 +154,64 @@ class EpubFile(var book: Book) {
         val isLastChapter = nextChapterFirstResourceHref.isBlank()
         val startFragmentId = chapter.startFragmentId
         val endFragmentId = chapter.endFragmentId
-        val elements = Elements()
+        val html = StringBuilder()
+        var coverSeen = false
+        fun appendBody(body: Element) {
+            //title标签中的内容不需要显示在正文中，去除
+            body.select("title").remove()
+            body.select("[style*=display:none]").remove()
+            body.select("img[src=\"cover.jpeg\"]").forEach {
+                if (coverSeen) it.remove() else coverSeen = true
+            }
+            body.select("img").forEach {
+                if (it.attributesSize() <= 1) {
+                    return@forEach
+                }
+                val src = it.attr("src")
+                it.clearAttributes()
+                it.attr("src", src)
+            }
+            val tag = Book.rubyTag
+            if (book.getDelTag(tag)) {
+                  // merge ruby node with adjacent textNodes to avoid unwanted whitespace
+                body.select("ruby").forEach { ruby ->
+                    ruby.select("rp, rt").remove()
+                    val textNode = TextNode(ruby.text())
+                    ruby.replaceWith(textNode)
+                    val prev = textNode.previousSibling()
+                    val next = textNode.nextSibling()
+                    when {
+                        prev is TextNode && next is TextNode -> {
+                            prev.text(prev.text() + textNode.text() + next.text())
+                            textNode.remove()
+                            next.remove()
+                        }
+                        prev is TextNode -> {
+                            prev.text(prev.text() + textNode.text())
+                            textNode.remove()
+                        }
+                        next is TextNode -> {
+                            textNode.text(textNode.text() + next.text())
+                            next.remove()
+                        }
+                    }
+                }
+            }
+            if (html.isNotEmpty()) html.append('\n')
+            html.append(body.outerHtml())
+        }
         var findChapterFirstSource = false
         val includeNextChapterResource = !endFragmentId.isNullOrBlank()
         /*一些书籍依靠href索引的resource会包含多个章节，需要依靠fragmentId来截取到当前章节的内容*/
         /*注:这里较大增加了内容加载的时间，所以首次获取内容后可存储到本地cache，减少重复加载*/
-        for (res in contents) {
+        val firstIndex = contentIndex[currentChapterFirstResourceHref] ?: return ""
+        for (index in firstIndex until contents.size) {
+            val res = contents[index]
             if (!findChapterFirstSource) {
                 if (currentChapterFirstResourceHref != res.href) continue
                 findChapterFirstSource = true
                 // 第一个xhtml文件
-                elements.add(
+                appendBody(
                     getBody(res, startFragmentId, endFragmentId)
                 )
                 // 不是最后章节 且 已经遍历到下一章节的内容时停止
@@ -150,58 +220,17 @@ class EpubFile(var book: Book) {
             }
             if (nextChapterFirstResourceHref != res.href) {
                 // 其余部分
-                elements.add(getBody(res, null, null))
+                appendBody(getBody(res, null, null))
             } else {
                 // 下一章节的第一个xhtml
                 if (includeNextChapterResource) {
                     //有Fragment 则添加到上一章节
-                    elements.add(getBody(res, null, endFragmentId))
+                    appendBody(getBody(res, null, endFragmentId))
                 }
                 break
             }
         }
-        //title标签中的内容不需要显示在正文中，去除
-        elements.select("title").remove()
-        elements.select("[style*=display:none]").remove()
-        elements.select("img[src=\"cover.jpeg\"]").forEachIndexed { i, it ->
-            if (i > 0) it.remove()
-        }
-        elements.select("img").forEach {
-            if (it.attributesSize() <= 1) {
-                return@forEach
-            }
-            val src = it.attr("src")
-            it.clearAttributes()
-            it.attr("src", src)
-        }
-        val tag = Book.rubyTag
-        if (book.getDelTag(tag)) {
-              // merge ruby node with adjacent textNodes to avoid unwanted whitespace
-            elements.select("ruby").forEach { ruby ->
-                ruby.select("rp, rt").remove()
-                val textNode = TextNode(ruby.text())
-                ruby.replaceWith(textNode)
-                val prev = textNode.previousSibling()
-                val next = textNode.nextSibling()
-                when {
-                    prev is TextNode && next is TextNode -> {
-                        prev.text(prev.text() + textNode.text() + next.text())
-                        textNode.remove()
-                        next.remove()
-                    }
-                    prev is TextNode -> {
-                        prev.text(prev.text() + textNode.text())
-                        textNode.remove()
-                    }
-                    next is TextNode -> {
-                        textNode.text(textNode.text() + next.text())
-                        next.remove()
-                    }
-                }
-            }
-        }
-        val html = elements.outerHtml()
-        return HtmlFormatter.formatKeepImg(html)
+        return HtmlFormatter.formatKeepImg(html.toString())
     }
 
     private fun getBody(res: Resource, startFragmentId: String?, endFragmentId: String?): Element {
@@ -217,13 +246,18 @@ class EpubFile(var book: Book) {
         }
 
         // Jsoup可能会修复不规范的xhtml文件 解析处理后再获取
-        var bodyElement = Jsoup.parse(String(res.data, mCharset)).body()
+        // Do not retain every visited XHTML in LazyResource.data for a multi-GB book.
+        var bodyElement = res.inputStream.use {
+            Jsoup.parse(it, mCharset.name(), "").body()
+        }
         bodyElement.children().run {
             select("script").remove()
             select("style").remove()
         }
         // 获取body对应的文本
-        var bodyString = bodyElement.outerHtml()
+        var bodyString = if (!startFragmentId.isNullOrBlank() || !endFragmentId.isNullOrBlank()) {
+            bodyElement.outerHtml()
+        } else ""
         val originBodyString = bodyString
         /**
          * 某些xhtml文件 章节标题和内容不在一个节点或者不是兄弟节点
@@ -274,28 +308,59 @@ class EpubFile(var book: Book) {
         return bodyElement
     }
 
+    @Synchronized
     private fun getImage(href: String): InputStream? {
-        if (href == "cover.jpeg") return epubBook?.coverImage?.inputStream
-        val abHref = URLDecoder.decode(href, "UTF-8")
-        return epubBook?.resources?.getByHref(abHref)?.inputStream
+        val input = if (href == "cover.jpeg") epubBook?.coverImage?.inputStream else {
+            val abHref = URLDecoder.decode(href, "UTF-8")
+            epubBook?.resources?.getByHref(abHref)?.inputStream
+        } ?: return null
+        activeImageStreams++
+        return object : FilterInputStream(input) {
+            private var closed = false
+            override fun close() {
+                synchronized(this@EpubFile) {
+                    if (closed) return
+                    closed = true
+                    try {
+                        super.close()
+                    } finally {
+                        activeImageStreams--
+                        if (retired && activeImageStreams == 0) fileDescriptor?.close()
+                    }
+                }
+            }
+        }
     }
 
     private fun upBookCover(fastCheck: Boolean = false) {
+        if (fastCheck && book.coverUrl?.let { File(it).length() > 0L } == true) return
         try {
             epubBook?.let {
                 if (book.coverUrl.isNullOrEmpty()) {
                     book.coverUrl = LocalBook.getCoverPath(book)
                 }
-                if (fastCheck && File(book.coverUrl!!).exists()) {
+                if (fastCheck && File(book.coverUrl!!).length() > 0L) {
                     return
                 }
                 /*部分书籍DRM处理后，封面获取异常，待优化*/
                 it.coverImage?.inputStream?.use { input ->
-                    val cover = BitmapFactory.decodeStream(input)
-                    val out = FileOutputStream(FileUtils.createFileIfNotExist(book.coverUrl!!))
-                    cover.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                    out.flush()
-                    out.close()
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeStream(input, null, options)
+                    options.inJustDecodeBounds = false
+                    options.inSampleSize = 1
+                    while (options.outWidth / options.inSampleSize > 1024
+                        || options.outHeight / options.inSampleSize > 1024
+                    ) options.inSampleSize *= 2
+                    val cover = it.coverImage.inputStream.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, options)
+                    } ?: return
+                    try {
+                        FileOutputStream(FileUtils.createFileIfNotExist(book.coverUrl!!)).use { out ->
+                            cover.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                        }
+                    } finally {
+                        cover.recycle()
+                    }
                 } ?: AppLog.putDebug("Epub: 封面获取为空. path: ${book.bookUrl}")
             }
         } catch (e: Exception) {
@@ -310,17 +375,27 @@ class EpubFile(var book: Book) {
             book.intro = "书籍导入异常"
         } else {
             upBookCover()
+            val sample = epubBook!!.spine.spineReferences.asSequence()
+                .map { it.resource }
+                .filter { it.href != epubBook!!.coverPage?.href }
+                .take(3).toList()
+            if (sample.isNotEmpty() && sample.all { resource ->
+                    resource.inputStream.use { input ->
+                        val body = Jsoup.parse(input, mCharset.name(), "").body()
+                        val hasImages = body.select("img, image").isNotEmpty()
+                        body.select("script, style, h1, h2, h3, figcaption").remove()
+                        hasImages && body.text().isBlank()
+                    }
+                }) {
+                book.type = (book.type and BookType.text.inv()) or BookType.image
+            }
             val metadata = epubBook!!.metadata
             book.name = metadata.firstTitle
             if (book.name.isEmpty()) {
                 book.name = book.originName.replace(".epub", "")
             }
 
-            if (metadata.authors.isNotEmpty()) {
-                val author =
-                    metadata.authors[0].toString().replace("^, |, $".toRegex(), "")
-                book.author = author
-            }
+            metadata.authors.firstOrNull()?.let { book.author = it.displayName }
             if (metadata.descriptions.isNotEmpty()) {
                 val desc = metadata.descriptions[0]
                 book.intro = if (desc.isXml()) {
@@ -346,8 +421,9 @@ class EpubFile(var book: Book) {
                     var title = resource.title
                     if (TextUtils.isEmpty(title)) {
                         try {
-                            val doc =
-                                Jsoup.parse(String(resource.data, mCharset))
+                            val doc = resource.inputStream.use {
+                                Jsoup.parse(it, mCharset.name(), "")
+                            }
                             val elements = doc.getElementsByTag("title")
                             if (elements.isNotEmpty()) {
                                 title = elements[0].text()
@@ -408,9 +484,9 @@ class EpubFile(var book: Book) {
             val chapter = BookChapter()
             var title = content.title
             if (TextUtils.isEmpty(title)) {
-                val elements = Jsoup.parse(
-                    String(epubBook!!.resources.getByHref(content.href).data, mCharset)
-                ).getElementsByTag("title")
+                val elements = content.inputStream.use {
+                    Jsoup.parse(it, mCharset.name(), "").getElementsByTag("title")
+                }
                 title =
                     if (elements.isNotEmpty() && elements[0].text().isNotBlank())
                         elements[0].text()

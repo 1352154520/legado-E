@@ -187,86 +187,144 @@ public class AndroidZipFile implements ZipConstants {
      * @throws IOException  if a i/o error occured.
      * @throws ZipException if the central directory is malformed
      */
-    private void readEntries() throws ZipException, IOException {
-        /* Search for the End Of Central Directory.  When a zip comment is
-         * present the directory may start earlier.
-         * FIXME: This searches the whole file in a very slow manner if the
-         * file isn't a zip file.
-         */
-        //long pos = raf.length() - ENDHDR;
-        long pos = PfdHelper.length(pfd) - ENDHDR;
-        byte[] ebs = new byte[CENHDR];
+    private static long uint(byte[] b, int off) {
+        return ((long) b[off] & 255) | (((long) b[off + 1] & 255) << 8)
+                | (((long) b[off + 2] & 255) << 16) | (((long) b[off + 3] & 255) << 24);
+    }
 
-        do {
-            if (pos < 0)
-                throw new ZipException
-                        ("central directory not found, probably not a zip file: " + name);
-            //raf.seek(pos--);
-            seek(pfd, pos--);
-        }
-        //while (readLeInt(raf, ebs) != ENDSIG);
-        while (readLeInt(pfd, ebs) != ENDSIG);
+    private static long zip64(byte[] b, int off) throws IOException {
+        if (off < 0 || off + 8 > b.length || b[off + 7] < 0)
+            throw new ZipException("Invalid ZIP64 value");
+        return uint(b, off) | (uint(b, off + 4) << 32);
+    }
 
-        if (PfdHelper.skipBytes(pfd, ENDTOT - ENDNRD) != ENDTOT - ENDNRD)
-            throw new EOFException(name);
-        //int count = readLeShort(raf, ebs);
-        int count = readLeShort(pfd, ebs);
-        if (PfdHelper.skipBytes(pfd, ENDOFF - ENDSIZ) != ENDOFF - ENDSIZ)
-            throw new EOFException(name);
-        int centralOffset = readLeInt(pfd, ebs);
-
-        entries = new HashMap<>(count + count / 2);
-        //raf.seek(centralOffset);
-        seek(pfd, centralOffset);
-
-        byte[] buffer = new byte[16];
-        for (int i = 0; i < count; i++) {
-            //raf.readFully(ebs);
-            PfdHelper.readFully(pfd, ebs);
-            if (readLeInt(ebs, 0) != CENSIG)
-                throw new ZipException("Wrong Central Directory signature: " + name);
-
-            int method = readLeShort(ebs, CENHOW);
-            int dostime = readLeInt(ebs, CENTIM);
-            int crc = readLeInt(ebs, CENCRC);
-            int csize = readLeInt(ebs, CENSIZ);
-            int size = readLeInt(ebs, CENLEN);
-            int nameLen = readLeShort(ebs, CENNAM);
-            int extraLen = readLeShort(ebs, CENEXT);
-            int commentLen = readLeShort(ebs, CENCOM);
-
-            int offset = readLeInt(ebs, CENOFF);
-
-            int needBuffer = Math.max(nameLen, commentLen);
-            if (buffer.length < needBuffer)
-                buffer = new byte[needBuffer];
-
-            PfdHelper.readFully(pfd, buffer, 0, nameLen);
-            String name = new String(buffer, 0, nameLen);
-
-            AndroidZipEntry entry = new AndroidZipEntry(name, nameLen);
-            entry.setMethod(method);
-            entry.setCrc(crc & 0xffffffffL);
-            entry.setSize(size & 0xffffffffL);
-            entry.setCompressedSize(csize & 0xffffffffL);
-            entry.setTime(dostime);
-            if (extraLen > 0) {
-                byte[] extra = new byte[extraLen];
-                PfdHelper.readFully(pfd, extra);
-                entry.setExtra(extra);
-            }
-            if (commentLen > 0) {
-                PfdHelper.readFully(pfd, buffer, 0, commentLen);
-                entry.setComment(new String(buffer, 0, commentLen));
-            }
-            entry.offset = offset;
-            //ZipEntryHelper.setOffset(entry,offset);
-
-            //entry. = offset;
-            entries.put(name, entry);
+    private static String entryName(byte[] bytes, int flags) throws IOException {
+        // EPUB requires UTF-8, including books whose writers omit the ZIP UTF-8 flag.
+        // Preserve that compatibility while accepting legacy CP437 CBZ filenames.
+        try {
+            return java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            if ((flags & 0x800) != 0) throw new ZipException("Invalid UTF-8 ZIP filename");
+            return new String(bytes, java.nio.charset.Charset.forName("CP437"));
         }
     }
 
+    private void readEntries() throws ZipException, IOException {
+        long length = PfdHelper.length(pfd);
+        if (length < ENDHDR) throw new ZipException("Truncated ZIP: " + name);
+        // EOCD can only occur within the final 65535-byte comment plus its header.
+        // A bounded read avoids scanning a corrupt 10 GB file one syscall at a time.
+        byte[] tail = new byte[(int) Math.min(length, ENDHDR + 65535L)];
+        long tailOffset = length - tail.length;
+        seek(pfd, tailOffset);
+        PfdHelper.readFully(pfd, tail);
+        int end = tail.length - ENDHDR;
+        while (end >= 0 && (readLeInt(tail, end) != ENDSIG
+                || end + ENDHDR + readLeShort(tail, end + 20) != tail.length)) end--;
+        if (end < 0) throw new ZipException("Central directory not found: " + name);
+        if (readLeShort(tail, end + 4) != 0 || readLeShort(tail, end + 6) != 0)
+            throw new ZipException("Split ZIP archives are not supported");
+        long count = readLeShort(tail, end + 10);
+        long centralSize = uint(tail, end + 12);
+        long centralOffset = uint(tail, end + 16);
+        long directoryEnd = tailOffset + end;
+        // ZIP64 locator immediately precedes EOCD (also accept forced ZIP64).
+        if (directoryEnd >= 20) {
+            byte[] locator = new byte[20];
+            seek(pfd, directoryEnd - 20);
+            PfdHelper.readFully(pfd, locator);
+            if (readLeInt(locator, 0) == 0x07064b50) {
+                if (uint(locator, 4) != 0 || uint(locator, 16) != 1)
+                    throw new ZipException("Split ZIP64 archives are not supported");
+                long recordOffset = zip64(locator, 8);
+                if (recordOffset > directoryEnd - 76)
+                    throw new ZipException("Invalid ZIP64 directory offset");
+                byte[] record = new byte[56];
+                seek(pfd, recordOffset);
+                PfdHelper.readFully(pfd, record);
+                if (readLeInt(record, 0) != 0x06064b50 || zip64(record, 4) < 44
+                        || uint(record, 16) != 0 || uint(record, 20) != 0
+                        || zip64(record, 24) != zip64(record, 32))
+                    throw new ZipException("Invalid ZIP64 directory");
+                count = zip64(record, 32);
+                centralSize = zip64(record, 40);
+                centralOffset = zip64(record, 48);
+                directoryEnd = recordOffset;
+            } else if (count == 65535 || centralOffset == 0xffffffffL
+                    || centralSize == 0xffffffffL) {
+                throw new ZipException("Missing ZIP64 locator");
+            }
+        }
+        if (centralOffset > directoryEnd || centralSize > directoryEnd - centralOffset
+                || count > centralSize / CENHDR || count > Integer.MAX_VALUE)
+            throw new ZipException("Invalid central directory bounds");
+        long centralEnd = centralOffset + centralSize;
+        HashMap<String, AndroidZipEntry> parsed = new HashMap<>();
+        seek(pfd, centralOffset);
+        long position = centralOffset;
+        byte[] header = new byte[CENHDR];
+        for (long i = 0; i < count; i++) {
+            if (position > centralEnd - CENHDR) throw new EOFException(name);
+            PfdHelper.readFully(pfd, header);
+            if (readLeInt(header, 0) != CENSIG)
+                throw new ZipException("Wrong Central Directory signature: " + name);
+            int nameLen = readLeShort(header, CENNAM);
+            int extraLen = readLeShort(header, CENEXT);
+            int commentLen = readLeShort(header, CENCOM);
+            position += CENHDR + nameLen + extraLen + commentLen;
+            if (position > centralEnd) throw new EOFException(name);
+            byte[] filename = new byte[nameLen];
+            PfdHelper.readFully(pfd, filename);
+            int flags = readLeShort(header, 8);
+            String entryName = entryName(filename, flags);
+            byte[] extra = new byte[extraLen];
+            PfdHelper.readFully(pfd, extra);
+            long size = uint(header, CENLEN);
+            long compressed = uint(header, CENSIZ);
+            long offset = uint(header, CENOFF);
+            long disk = readLeShort(header, 34);
+            if (size == 0xffffffffL || compressed == 0xffffffffL
+                    || offset == 0xffffffffL || disk == 65535) {
+                boolean found = false;
+                for (int at = 0; at + 4 <= extra.length;) {
+                    int id = readLeShort(extra, at);
+                    int bytes = readLeShort(extra, at + 2);
+                    int data = at + 4;
+                    if (bytes > extra.length - data) throw new ZipException("Invalid ZIP extra field");
+                    if (id == 1) {
+                        int required = (size == 0xffffffffL ? 8 : 0)
+                                + (compressed == 0xffffffffL ? 8 : 0)
+                                + (offset == 0xffffffffL ? 8 : 0) + (disk == 65535 ? 4 : 0);
+                        if (bytes < required) throw new ZipException("Truncated ZIP64 extra field");
+                        if (size == 0xffffffffL) { size = zip64(extra, data); data += 8; }
+                        if (compressed == 0xffffffffL) { compressed = zip64(extra, data); data += 8; }
+                        if (offset == 0xffffffffL) { offset = zip64(extra, data); data += 8; }
+                        if (disk == 65535) disk = uint(extra, data);
+                        found = true;
+                        break;
+                    }
+                    at = data + bytes;
+                }
+                if (!found) throw new ZipException("Missing ZIP64 extra field");
+            }
+            if (disk != 0 || offset > centralOffset || compressed > centralOffset - offset)
+                throw new ZipException("Invalid ZIP entry bounds");
+            AndroidZipEntry entry = new AndroidZipEntry(entryName, nameLen);
+            entry.flags = flags;
+            entry.offset = offset;
+            entry.setMethod(readLeShort(header, CENHOW));
+            entry.setCrc(uint(header, CENCRC));
+            entry.setSize(size);
+            entry.setCompressedSize(compressed);
+            entry.setExtra(extra);
+            entry.setDOSTime(readLeInt(header, CENTIM));
+            if (PfdHelper.skipBytes(pfd, commentLen) != commentLen) throw new EOFException(name);
+            parsed.put(entryName, entry);
+        }
+        // Publish only a fully parsed directory; failures must not leave a partial index.
+        entries = parsed;
+    }
     /**
      * Closes the AndroidZipFile.  This also closes all input streams given by
      * this class.  After this is called, no further method should be
@@ -352,6 +410,7 @@ public class AndroidZipFile implements ZipConstants {
      */
     private long checkLocalHeader(AndroidZipEntry entry) throws IOException {
         synchronized (pfd) {
+            if ((entry.flags & 1) != 0) throw new ZipException("Encrypted ZIP is not supported");
             seek(pfd, entry.offset);
             PfdHelper.readFully(pfd, locBuf);
 
@@ -365,7 +424,11 @@ public class AndroidZipFile implements ZipConstants {
                 throw new ZipException("file name length mismatch: " + name);
 
             int extraLen = entry.getNameLen() + readLeShort(locBuf, LOCEXT);
-            return entry.offset + LOCHDR + extraLen;
+            long start = entry.offset + LOCHDR + extraLen;
+            long length = PfdHelper.length(pfd);
+            if (start > length || entry.getCompressedSize() > length - start)
+                throw new ZipException("Truncated ZIP entry");
+            return start;
         }
     }
 
@@ -464,6 +527,10 @@ public class AndroidZipFile implements ZipConstants {
         }
 
         public int read(byte[] b, int off, int len) throws IOException {
+            if (off < 0 || len < 0 || off > b.length - len)
+                throw new IndexOutOfBoundsException();
+            if (len == 0) return 0;
+            if (filepos == end) return -1;
             if (len > end - filepos) {
                 len = (int) (end - filepos);
                 if (len == 0)
@@ -473,7 +540,7 @@ public class AndroidZipFile implements ZipConstants {
                 seek(pfd, filepos);
                 int count = PfdHelper.read(pfd, b, off, len);
                 if (count > 0)
-                    filepos += len;
+                    filepos += count;
                 return count;
             }
         }

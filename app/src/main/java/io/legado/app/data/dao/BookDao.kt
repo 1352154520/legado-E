@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.TypeConverters
 import androidx.room.Update
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
@@ -163,6 +164,18 @@ interface BookDao {
 
     @Query("update books set durChapterPos = :pos where bookUrl = :bookUrl")
     fun upProgress(bookUrl: String, pos: Int)
+
+    @Query("update books set readConfig = :config where bookUrl = :bookUrl")
+    @TypeConverters(Book.Converters::class)
+    fun saveReadConfig(bookUrl: String, config: Book.ReadConfig?)
+
+    @Query("""update books set lastCheckCount = 0, durChapterTime = :time,
+        durChapterIndex = :chapter, durChapterPos = :page, durChapterTitle = :title
+        where bookUrl = :bookUrl""")
+    fun saveMangaProgress(bookUrl: String, time: Long, chapter: Int, page: Int, title: String?)
+
+    @Query("update books set syncTime = :syncTime where bookUrl = :bookUrl")
+    fun upSyncTime(bookUrl: String, syncTime: Long)
 
     @Query("update books set `group` = :newGroupId where `group` = :oldGroupId")
     fun upGroup(oldGroupId: Long, newGroupId: Long)

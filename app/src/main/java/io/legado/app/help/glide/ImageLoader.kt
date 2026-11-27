@@ -28,6 +28,7 @@ object ImageLoader {
         return when {
             path.isNullOrEmpty() -> Glide.with(context).load(path)
             path.isDataUrl() -> Glide.with(context).load(path)
+            path.startsWith("legado-manga:") -> Glide.with(context).load(path.toUri())
             path.isAbsUrl() -> Glide.with(context).load(path)
             path.isContentScheme() -> Glide.with(context).load(path.toUri())
             else -> kotlin.runCatching {
@@ -43,6 +44,7 @@ object ImageLoader {
         return when {
             path.isNullOrEmpty() -> requestManager.load(path)
             path.isDataUrl() -> requestManager.load(path)
+            path.startsWith("legado-manga:") -> requestManager.load(path.toUri())
             path.isAbsUrl() -> requestManager.load(path)
             path.isContentScheme() -> requestManager.load(path.toUri())
 
@@ -59,6 +61,7 @@ object ImageLoader {
         return when {
             path.isNullOrEmpty() -> requestManager.load(path)
             path.isDataUrl() -> requestManager.load(path)
+            path.startsWith("legado-manga:") -> requestManager.load(path.toUri())
             path.isAbsUrl() -> requestManager.load(path)
             path.isContentScheme() -> requestManager.load(path.toUri())
             else -> kotlin.runCatching {

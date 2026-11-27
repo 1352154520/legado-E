@@ -10,6 +10,8 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.ConcurrentException
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.OfflineImageStatus
+import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.CompositeCoroutine
@@ -36,6 +38,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 
@@ -45,6 +48,7 @@ object CacheBook {
 
     private val workingState = MutableStateFlow(true)
     private val mutex = Mutex()
+    private val mangaDownloadSlots = Semaphore(2)
 
     @Synchronized
     fun getOrCreate(bookUrl: String): CacheBookModel? {
@@ -131,7 +135,7 @@ object CacheBook {
                 var emitted = false
 
                 cacheBookMap.forEach { (_, model) ->
-                    if (!model.isLoading()) {
+                    if (model.hasPendingDownloads()) {
                         emit(model)
                         emitted = true
                     }
@@ -145,8 +149,10 @@ object CacheBook {
         }.onStart {
             postEvent(EventBus.UP_DOWNLOAD_STATE, "")
         }.onEachParallel(AppConfig.threadCount) {
-            coroutineScope {
-                it.download(this, context)
+            if (it.book.isImage) {
+                mangaDownloadSlots.withPermit { coroutineScope { it.download(this, context) } }
+            } else {
+                coroutineScope { it.download(this, context) }
             }
         }.onCompletion {
             postEvent(EventBus.UP_DOWNLOAD_STATE, "")
@@ -196,7 +202,6 @@ object CacheBook {
         private val onDownloadSet = linkedSetOf<Int>()
         private val tasks = CompositeCoroutine()
         private var isStopped = false
-        private var waitingRetry = false
         private var isLoading = false
 
         val waitCount get() = waitDownloadSet.size
@@ -213,12 +218,12 @@ object CacheBook {
 
         @Synchronized
         fun isStop(): Boolean {
-            return isStopped || (!isRun() && !waitingRetry)
+            return isStopped || !isRun()
         }
 
         @Synchronized
-        fun isLoading(): Boolean {
-            return isLoading
+        fun hasPendingDownloads(): Boolean {
+            return !isStopped && !isLoading && waitDownloadSet.isNotEmpty()
         }
 
         @Synchronized
@@ -228,9 +233,9 @@ object CacheBook {
 
         @Synchronized
         fun stop() {
+            isStopped = true
             waitDownloadSet.clear()
             tasks.clear()
-            isStopped = true
             isLoading = false
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
@@ -243,30 +248,31 @@ object CacheBook {
                     waitDownloadSet.add(i)
                 }
             }
-            cacheBookMap[book.bookUrl] = this
+            if (waitDownloadSet.isNotEmpty()) cacheBookMap[book.bookUrl] = this
+            else if (onDownloadSet.isEmpty()) cacheBookMap.remove(book.bookUrl, this)
             isLoading = false
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
         @Synchronized
-        private fun onSuccess(chapter: BookChapter) {
-            onDownloadSet.remove(chapter.index)
+        private fun onSuccess(chapter: BookChapter, release: Boolean = true) {
+            if (release) onDownloadSet.remove(chapter.index)
             successDownloadSet.add(chapter.primaryStr())
             errorDownloadMap.remove(chapter.primaryStr())
         }
 
         @Synchronized
         private fun onPreError(chapter: BookChapter, error: Throwable) {
-            waitingRetry = true
+            successDownloadSet.remove(chapter.primaryStr())
             if (error !is ConcurrentException) {
                 errorDownloadMap[chapter.primaryStr()] =
                     (errorDownloadMap[chapter.primaryStr()] ?: 0) + 1
             }
-            onDownloadSet.remove(chapter.index)
         }
 
         @Synchronized
-        private fun onPostError(chapter: BookChapter, error: Throwable) {
+        private fun onPostError(chapter: BookChapter, error: Throwable, release: Boolean = true) {
+            if (release) onDownloadSet.remove(chapter.index)
             //重试3次
             if ((errorDownloadMap[chapter.primaryStr()] ?: 0) < 3 && !isStopped) {
                 waitDownloadSet.add(chapter.index)
@@ -276,7 +282,6 @@ object CacheBook {
                     error
                 )
             }
-            waitingRetry = false
         }
 
         @Synchronized
@@ -292,9 +297,11 @@ object CacheBook {
         }
 
         @Synchronized
-        private fun onFinally() {
+        private fun finishOfflineDownload(index: Int, cancelled: Boolean) {
+            onDownloadSet.remove(index)
+            if (cancelled && !isStopped) waitDownloadSet.add(index)
             if (waitDownloadSet.isEmpty() && onDownloadSet.isEmpty()) {
-                cacheBookMap.remove(book.bookUrl)
+                cacheBookMap.remove(book.bookUrl, this)
             }
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
@@ -304,78 +311,48 @@ object CacheBook {
          */
         @Synchronized
         fun download(scope: CoroutineScope, context: CoroutineContext) {
-            val chapterIndex = waitDownloadSet.firstOrNull()
-            if (chapterIndex == null) {
-                if (!isLoading && onDownloadSet.isEmpty()) {
-                    cacheBookMap.remove(book.bookUrl)
-                }
-                return
-            }
-            if (onDownloadSet.contains(chapterIndex)) {
-                waitDownloadSet.remove(chapterIndex)
-                return
-            }
-            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex) ?: let {
-                waitDownloadSet.remove(chapterIndex)
-                return
-            }
-            if (chapter.isVolume) {
-                /** 修正下载计数 */
-                postEvent(EventBus.SAVE_CONTENT, Pair(book, chapter))
-                waitDownloadSet.remove(chapterIndex)
-                return
-            }
-            if (BookHelp.hasImageContent(book, chapter)) {
-                waitDownloadSet.remove(chapterIndex)
-                return
-            }
+            if (isStopped || isLoading) return
+            val chapterIndex = waitDownloadSet.firstOrNull() ?: return
+            if (!onDownloadSet.add(chapterIndex)) return
             waitDownloadSet.remove(chapterIndex)
-            onDownloadSet.add(chapterIndex)
-            if (BookHelp.hasContent(book, chapter)) {
-                Coroutine.async(scope, context, executeContext = context) {
-                    BookHelp.getContent(book, chapter)?.let {
-                        BookHelp.saveImages(bookSource, book, chapter, it, 1)
-                    }
-                }.onSuccess {
-                    onSuccess(chapter)
-                }.onError {
-                    onPreError(chapter, it)
-                    //出现错误等待一秒后重新加入待下载列表
-                    delay(1000)
-                    onPostError(chapter, it)
-                }.onCancel {
-                    onCancel(chapterIndex)
-                }.onFinally {
-                    onFinally()
-                }.let {
-                    tasks.add(it)
-                }
-                return
-            }
-            WebBook.getContent(
+            val book = book
+            val source = bookSource
+            var chapter: BookChapter? = null
+            var fetchingContent = false
+            val task = Coroutine.async(
                 scope,
-                bookSource,
-                book,
-                chapter,
-                context = context,
+                context,
                 start = CoroutineStart.LAZY,
                 executeContext = context
-            ).onSuccess { content ->
-                onSuccess(chapter)
-                downloadFinish(chapter, content)
+            ) {
+                val item = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex) ?: return@async
+                chapter = item
+                if (item.isVolume) {
+                    postEvent(EventBus.SAVE_CONTENT, Pair(book, item))
+                    return@async
+                }
+                val cached = BookHelp.getContent(book, item)
+                if (BookHelp.hasImageContent(book, item, cached)) return@async
+                fetchingContent = !OfflineImageStatus.canReuseContent(cached, book.isImage)
+                val content = if (fetchingContent) WebBook.getContentAwait(source, book, item) else requireNotNull(cached)
+                val imageConcurrency = if (book.isImage) AppConfig.threadCount.coerceIn(1, 2) else 1
+                BookHelp.saveImages(source, book, item, content, imageConcurrency, strict = true)
+                onSuccess(item, release = false)
+                if (fetchingContent) downloadFinish(item, content)
             }.onError {
-                onPreError(chapter, it)
+                val failedChapter = chapter ?: return@onError
+                onPreError(failedChapter, it)
                 //出现错误等待一秒后重新加入待下载列表
                 delay(1000)
-                onPostError(chapter, it)
-                downloadFinish(chapter, "获取正文失败\n${it.localizedMessage}")
-            }.onCancel {
-                onCancel(chapterIndex)
-            }.onFinally {
-                onFinally()
-            }.apply {
-                tasks.add(this)
-            }.start()
+                onPostError(failedChapter, it, release = false)
+                if (fetchingContent) downloadFinish(failedChapter, "获取正文失败\n${it.localizedMessage}")
+            }
+            tasks.add(task)
+            task.invokeOnCompletion { error ->
+                tasks.delete(task)
+                finishOfflineDownload(chapterIndex, error is CancellationException)
+            }
+            task.start()
         }
 
         suspend fun downloadAwait(chapter: BookChapter): String {

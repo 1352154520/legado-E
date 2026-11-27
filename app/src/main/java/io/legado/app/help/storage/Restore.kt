@@ -45,14 +45,12 @@ import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.getPrefString
-import io.legado.app.utils.getSharedPreferences
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.openInputStream
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
@@ -64,37 +62,38 @@ import java.io.FileInputStream
  */
 object Restore {
 
-    private val mutex = Mutex()
-
     private const val TAG = "Restore"
 
     suspend fun restore(context: Context, uri: Uri) {
         LogUtils.d(TAG, "开始恢复备份 uri:$uri")
         kotlin.runCatching {
-            FileUtils.delete(Backup.backupPath)
-            if (uri.isContentScheme()) {
-                DocumentFile.fromSingleUri(context, uri)!!.openInputStream()!!.use {
-                    ZipUtils.unZipToPath(it, Backup.backupPath)
+            restoreLocked {
+                if (uri.isContentScheme()) {
+                    DocumentFile.fromSingleUri(context, uri)!!.openInputStream()!!.use {
+                        ZipUtils.unZipToPath(it, Backup.backupPath)
+                    }
+                } else {
+                    ZipUtils.unZipToPath(File(uri.path!!), Backup.backupPath)
                 }
-            } else {
-                ZipUtils.unZipToPath(File(uri.path!!), Backup.backupPath)
             }
-        }.onFailure {
-            AppLog.put("复制解压文件出错\n${it.localizedMessage}", it)
-            return
-        }
-        kotlin.runCatching {
-            restoreLocked(Backup.backupPath)
             LocalConfig.lastBackup = System.currentTimeMillis()
         }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
             appCtx.toastOnUi("恢复备份出错\n${it.localizedMessage}")
             AppLog.put("恢复备份出错\n${it.localizedMessage}", it)
         }
     }
 
-    suspend fun restoreLocked(path: String) {
-        mutex.withLock {
-            restore(path)
+    internal suspend fun restoreLocked(unpack: suspend () -> Unit) {
+        Backup.workspaceMutex.withLock {
+            FileUtils.delete(Backup.backupPath)
+            try {
+                unpack()
+                restore(Backup.backupPath)
+            } finally {
+                FileUtils.delete(Backup.backupPath)
+                FileUtils.delete(Backup.zipFilePath)
+            }
         }
     }
 
@@ -132,14 +131,15 @@ object Restore {
         fileToListT<BookGroup>(path, "bookGroup.json")?.let {
             appDb.bookGroupDao.insert(*it.toTypedArray())
         }
-        fileToListT<BookSource>(path, "bookSource.json")?.let {
+        val bookSources = try {
+            fileToListT<BookSource>(path, "bookSource.json")
+        } catch (e: java.io.IOException) {
+            val json = File(path, "bookSource.json").readText()
+            if (ImportOldData.importOldSource(json) == 0) throw e
+            null
+        }
+        bookSources?.let {
             appDb.bookSourceDao.insert(*it.toTypedArray())
-        } ?: run {
-            val bookSourceFile = File(path, "bookSource.json")
-            if (bookSourceFile.exists()) {
-                val json = bookSourceFile.readText()
-                ImportOldData.importOldSource(json)
-            }
         }
         fileToListT<RssSource>(path, "rssSources.json")?.let {
             appDb.rssSourceDao.insert(*it.toTypedArray())
@@ -244,7 +244,7 @@ object Restore {
             }
         }
         //AppWebDav.downBgs()
-        appCtx.getSharedPreferences(path, "config")?.all?.let { map ->
+        BackupPreferences.read(File(path, "config.xml")).let { map ->
             val edit = appCtx.defaultSharedPreferences.edit()
 
             map.forEach { (key, value) ->
@@ -276,7 +276,7 @@ object Restore {
             }
             edit.apply()
         }
-        appCtx.getSharedPreferences(path, "videoConfig")?.all?.let { map ->
+        BackupPreferences.read(File(path, "videoConfig.xml")).let { map ->
             appCtx.getSharedPreferences(VIDEO_PREF_NAME, Context.MODE_PRIVATE).edit().apply {
                 map.forEach { (key, value) ->
                     when (value) {
@@ -298,7 +298,6 @@ object Restore {
             hideNavigationBar = appCtx.getPrefBoolean(PreferKey.hideNavigationBar)
             autoReadSpeed = appCtx.getPrefInt(PreferKey.autoReadSpeed, 46)
         }
-        appCtx.toastOnUi(R.string.restore_success)
         withContext(Main) {
             delay(100)
             if (!BuildConfig.DEBUG) {
@@ -306,6 +305,7 @@ object Restore {
             }
             ThemeConfig.applyDayNight(appCtx)
         }
+        appCtx.toastOnUi(R.string.restore_success)
     }
 
     private inline fun <reified T> fileToListT(path: String, fileName: String): List<T>? {
@@ -322,8 +322,7 @@ object Restore {
                 LogUtils.d(TAG, "阅读恢复备份 $fileName 文件不存在")
             }
         } catch (e: Exception) {
-            AppLog.put("$fileName\n读取解析出错\n${e.localizedMessage}", e)
-            appCtx.toastOnUi("$fileName\n读取文件出错\n${e.localizedMessage}")
+            throw java.io.IOException("$fileName 读取失败：${e.localizedMessage}", e)
         }
         return null
     }

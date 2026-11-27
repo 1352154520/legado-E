@@ -40,8 +40,12 @@ import io.legado.app.help.GlideImageGetter
 import io.legado.app.help.TextViewTagHandler
 import io.legado.app.help.WebCacheManager
 import io.legado.app.help.book.addType
+import io.legado.app.help.book.cbzChapterDisplayTitle
+import io.legado.app.help.book.cbzDisplayIntro
+import io.legado.app.help.book.isCbz
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.isAudio
+import io.legado.app.help.book.useMangaReader
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalTxt
@@ -91,6 +95,7 @@ import io.legado.app.utils.FileDoc
 import io.legado.app.utils.GSON
 import io.legado.app.utils.StartActivityContract
 import io.legado.app.utils.applyNavigationBarPadding
+import io.legado.app.utils.centerTabletContent
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.gone
 import io.legado.app.utils.longSnackbar
@@ -120,6 +125,20 @@ class BookInfoActivity :
     ChangeBookSourceDialog.CallBack,
     ChangeCoverDialog.CallBack,
     VariableDialog.Callback {
+
+    private var showCbzPageCounts = AppConfig.showCbzTocPageCounts
+
+    override fun onResume() {
+        super.onResume()
+        val showPageCounts = AppConfig.showCbzTocPageCounts
+        if (showCbzPageCounts == showPageCounts) return
+        showCbzPageCounts = showPageCounts
+        book?.takeIf { it.isCbz }?.let {
+            viewModel.chapterListData.value?.let { chapters -> upLoading(false, chapters) }
+            binding.tvLasted.text = getString(R.string.lasted_show, it.cbzChapterDisplayTitle(it.latestChapterTitle))
+            showBookIntro(it)
+        }
+    }
 
     private val tocActivityResult = registerForActivityResult(TocActivityResult()) {
         it?.let {
@@ -238,6 +257,7 @@ class BookInfoActivity :
         binding.refreshLayout?.setColorSchemeColors(accentColor)
         binding.arcView?.setBgColor(backgroundColor)
         binding.llInfo.setBackgroundColor(backgroundColor)
+        binding.llInfo.centerTabletContent(1140)
         binding.ivCoverC.setCardBackgroundColor(backgroundColor)
         binding.flAction.setBackgroundColor(bottomBackground)
         binding.vwBg.applyNavigationBarPadding()
@@ -486,7 +506,7 @@ class BookInfoActivity :
         tvName.text = book.name
         tvAuthor.text = getString(R.string.author_show, book.getRealAuthor())
         tvOrigin.text = getString(R.string.origin_show, book.originName)
-        tvLasted.text = getString(R.string.lasted_show, book.latestChapterTitle)
+        tvLasted.text = getString(R.string.lasted_show, book.cbzChapterDisplayTitle(book.latestChapterTitle))
         showBookIntro(book)
         if (book.isWebFile) {
             llToc.gone()
@@ -540,7 +560,7 @@ class BookInfoActivity :
     }
 
     private fun showBookIntro(book: Book) {
-        val intro = book.getDisplayIntro()
+        val intro = book.cbzDisplayIntro()
         if (intro?.startsWith("<useweb>") == true) {
             val lastIndex = intro.lastIndexOf("<")
             if (lastIndex < 8) {
@@ -715,13 +735,13 @@ class BookInfoActivity :
                     R.string.toc_s,
                     getString(R.string.error_load_toc)
                 )
-                binding.tvLasted.text = getString(R.string.lasted_show, book?.latestChapterTitle)
+                binding.tvLasted.text = getString(R.string.lasted_show, book?.let { it.cbzChapterDisplayTitle(it.latestChapterTitle) })
             }
 
             else -> {
                 book?.let {
-                    binding.tvToc.text = getString(R.string.toc_s, it.durChapterTitle)
-                    binding.tvLasted.text = getString(R.string.lasted_show, it.latestChapterTitle)
+                    binding.tvToc.text = getString(R.string.toc_s, it.cbzChapterDisplayTitle(it.durChapterTitle))
+                    binding.tvLasted.text = getString(R.string.lasted_show, it.cbzChapterDisplayTitle(it.latestChapterTitle))
                 }
             }
         }
@@ -804,7 +824,13 @@ class BookInfoActivity :
         }
         tvChangeSource.setOnClickListener {
             viewModel.getBook()?.let { book ->
-                showDialogFragment(ChangeBookSourceDialog(book.name, book.author))
+                showDialogFragment(
+                    ChangeBookSourceDialog(
+                        book.name,
+                        book.author,
+                        intent.getStringExtra(EXTRA_SEARCH_GROUPS).orEmpty()
+                    )
+                )
             }
         }
         tvTocView.setOnClickListener {
@@ -1096,7 +1122,7 @@ class BookInfoActivity :
             else -> readBookResult.launch(
                 Intent(
                     this,
-                    if (!book.isLocal && book.isImage && AppConfig.showMangaUi) ReadMangaActivity::class.java
+                    if (book.useMangaReader) ReadMangaActivity::class.java
                     else ReadBookActivity::class.java
                 )
                     .putExtra("bookUrl", book.bookUrl)
@@ -1108,6 +1134,10 @@ class BookInfoActivity :
 
     override val oldBook: Book?
         get() = viewModel.bookData.value
+
+    companion object {
+        const val EXTRA_SEARCH_GROUPS = "searchGroups"
+    }
 
     override fun changeTo(source: BookSource, book: Book, toc: List<BookChapter>) {
         viewModel.changeTo(source, book, toc)

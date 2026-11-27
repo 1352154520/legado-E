@@ -12,6 +12,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.databinding.ItemChapterListBinding
 import io.legado.app.help.book.ContentProcessor
+import io.legado.app.help.book.cbzChapterDisplayTitle
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.lib.theme.ThemeUtils
@@ -31,6 +32,11 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
     val cacheFileNames = hashSetOf<String>()
     private val displayTitleMap = ConcurrentHashMap<String, String>()
     private val handler = Handler(Looper.getMainLooper())
+
+    @android.annotation.SuppressLint("NotifyDataSetChanged")
+    fun refreshCbzTitles() {
+        notifyDataSetChanged()
+    }
 
     override val diffItemCallback: DiffUtil.ItemCallback<BookChapter>
         get() = object : DiffUtil.ItemCallback<BookChapter>() {
@@ -78,8 +84,10 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
             val replaceBook = book.toReplaceBook()
             val useReplace = AppConfig.tocUiUseReplace && book.getUseReplaceRule()
             val items = getItems()
+            if (items.isEmpty()) return@async
+            val anchor = startIndex.coerceIn(items.indices)
             launch {
-                for (i in startIndex until items.size) {
+                for (i in anchor until items.size) {
                     val item = items[i]
                     if (displayTitleMap[item.title] == null) {
                         ensureActive()
@@ -87,13 +95,13 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
                         ensureActive()
                         displayTitleMap[item.title] = displayTitle
                         handler.post {
-                            notifyItemChanged(i, true)
+                            if (getItems().getOrNull(i) === item) notifyItemChanged(i, true)
                         }
                     }
                 }
             }
             launch {
-                for (i in startIndex downTo 0) {
+                for (i in (anchor - 1) downTo 0) {
                     val item = items[i]
                     if (displayTitleMap[item.title] == null) {
                         ensureActive()
@@ -101,7 +109,7 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
                         ensureActive()
                         displayTitleMap[item.title] = displayTitle
                         handler.post {
-                            notifyItemChanged(i, true)
+                            if (getItems().getOrNull(i) === item) notifyItemChanged(i, true)
                         }
                     }
                 }
@@ -110,7 +118,8 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
     }
 
     private fun getDisplayTitle(chapter: BookChapter): String {
-        return displayTitleMap[chapter.title] ?: chapter.title
+        val title = displayTitleMap[chapter.title] ?: chapter.title
+        return callback.book?.cbzChapterDisplayTitle(title) ?: title
     }
 
     override fun getViewBinding(parent: ViewGroup): ItemChapterListBinding {

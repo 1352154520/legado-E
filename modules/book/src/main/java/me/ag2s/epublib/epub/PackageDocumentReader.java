@@ -106,8 +106,13 @@ public class PackageDocumentReader extends PackageDocumentBase {
         //加入当前所有的 item 标签 并将 href 保存到集合中
         NodeList originItemElements = manifestElement
                 .getElementsByTagNameNS(NAMESPACE_OPF, OPFTags.item);
-        for (int i = 0; i < originItemElements.getLength(); i++) {
-            Element itemElement = (Element) originItemElements.item(i).cloneNode(false);
+        // DOM NodeLists are live. Changing cloned attributes on the same owner
+        // document invalidates their cache and made a 70k-image manifest quadratic.
+        int itemCount = originItemElements.getLength();
+        List<Element> originalItems = new ArrayList<>(itemCount);
+        for (int i = 0; i < itemCount; i++) originalItems.add((Element) originItemElements.item(i));
+        for (Element original : originalItems) {
+            Element itemElement = (Element) original.cloneNode(false);
             String href = DOMUtil.getAttribute(itemElement, NAMESPACE_OPF, OPFAttributes.href);
             String resolvedHref = resolvePath(packagePath, href);
             itemElement.setAttribute("href", resolvedHref);
@@ -466,6 +471,18 @@ public class PackageDocumentReader extends PackageDocumentBase {
                         OPFAttributes.href);
         if (StringUtil.isNotBlank(coverHref)) {
             result.add(resolvePath(packagePath, coverHref));
+        }
+        // EPUB 3 identifies the cover via a whitespace-separated properties token.
+        NodeList items = packageDocument.getElementsByTagNameNS(NAMESPACE_OPF, OPFTags.item);
+        for (int i = 0; i < items.getLength(); i++) {
+            Element item = (Element) items.item(i);
+            for (String property : item.getAttribute("properties").trim().split("\\s+")) {
+                if ("cover-image".equals(property)) {
+                    String href = item.getAttribute("href");
+                    if (StringUtil.isNotBlank(href)) result.add(resolvePath(packagePath, href));
+                    break;
+                }
+            }
         }
         return result;
     }

@@ -13,6 +13,8 @@ import io.legado.app.model.ReadManga
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.utils.ImageUtils
 import com.script.rhino.runScriptWithContext
+import android.util.Base64
+import android.util.Base64InputStream
 import kotlinx.coroutines.Job
 import java.io.InputStream
 
@@ -43,13 +45,38 @@ class LegadoDataUrlLoader : ModelLoader<String, InputStream> {
             callback: DataFetcher.DataCallback<in InputStream>
         ) {
             try {
+                val source = ReadManga.bookSource
+                val book = ReadManga.book
+                val comma = model.indexOf(',')
+                if (model.startsWith("data:image/svg+xml;", ignoreCase = true) && comma > 0 &&
+                    model.regionMatches(comma - 7, ";base64", 0, 7, ignoreCase = true) &&
+                    model.indexOf(",{", comma + 1) < 0 && ImageUtils.skipDecode(source, false)
+                ) {
+                    // Decode the Base64 as it is read, without copying the entire SVG URI.
+                    val ascii = object : InputStream() {
+                        private var index = comma + 1
+                        override fun read(): Int =
+                            if (index < model.length) model[index++].code else -1
+
+                        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                            if (length == 0) return 0
+                            val count = minOf(length, model.length - index)
+                            if (count == 0) return -1
+                            for (i in 0 until count) buffer[offset + i] = model[index++].code.toByte()
+                            return count
+                        }
+                    }
+                    callback.onDataReady(Base64InputStream(ascii, Base64.DEFAULT))
+                    return
+                }
                 val bytes = AnalyzeUrl(
-                    model, source = ReadManga.bookSource,
+                    model, source = source,
+                    ruleData = book,
                     coroutineContext = coroutineContext
                 ).getByteArray()
                 val decoded = runScriptWithContext(coroutineContext) {
                     ImageUtils.decode(
-                        model, bytes, isCover = false, ReadManga.bookSource, ReadManga.book
+                        model, bytes, isCover = false, source, book
                     )?.inputStream()
                 }
                 if (decoded == null) {

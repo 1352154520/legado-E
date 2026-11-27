@@ -3,9 +3,12 @@
 package io.legado.app.ui.main.bookshelf.style1
 
 import android.os.Bundle
+import android.content.res.Configuration
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import androidx.appcompat.widget.SearchView
+import androidx.appcompat.widget.Toolbar
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.FragmentStatePagerAdapter
@@ -17,12 +20,17 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.databinding.FragmentBookshelf1Binding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.accentColor
+import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.lib.theme.getSecondaryTextColor
 import io.legado.app.lib.theme.primaryColor
+import io.legado.app.lib.theme.getPrimaryTextColor
+import io.legado.app.lib.theme.transparentNavBar
 import io.legado.app.ui.book.group.GroupEditDialog
 import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
 import io.legado.app.ui.main.bookshelf.style1.books.BooksFragment
 import io.legado.app.utils.isCreated
+import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
@@ -44,9 +52,8 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
 
     private val binding by viewBinding(FragmentBookshelf1Binding::bind)
     private val adapter by lazy { TabFragmentPageAdapter(childFragmentManager) }
-    private val tabLayout: TabLayout by lazy {
-        binding.titleBar.findViewById(R.id.tab_layout)
-    }
+    private lateinit var tabLayout: TabLayout
+    private lateinit var groupRowParams: LinearLayout.LayoutParams
     private val bookGroups = mutableListOf<BookGroup>()
     private val fragmentMap = hashMapOf<Long, BooksFragment>()
     override val groupId: Long get() = selectedGroup?.groupId ?: 0
@@ -59,9 +66,47 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
 
     override var onlyUpdateRead = false
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        tabLayout = binding.root.findViewById(R.id.tab_layout)
+        groupRowParams = tabLayout.layoutParams as LinearLayout.LayoutParams
         setSupportToolbar(binding.titleBar.toolbar)
         initView()
+        updateGroupPlacement()
         initBookGroupData()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (view != null) updateGroupPlacement()
+    }
+
+    private fun updateGroupPlacement() {
+        val parent = tabLayout.parent as? ViewGroup ?: return
+        val context = requireContext()
+        val config = resources.configuration
+        val inline = config.smallestScreenWidthDp >= 600 ||
+            config.orientation == Configuration.ORIENTATION_PORTRAIT
+        val toolbar = binding.titleBar.toolbar
+        val background = if (inline && !context.transparentNavBar && !AppConfig.isEInkMode) {
+            context.primaryColor
+        } else {
+            context.backgroundColor
+        }
+        val light = ColorUtils.isColorLight(background)
+        tabLayout.setTabTextColors(
+            context.getSecondaryTextColor(light),
+            if (inline) context.getPrimaryTextColor(light) else context.accentColor
+        )
+        if (inline && parent !== toolbar) {
+            parent.removeView(tabLayout)
+            binding.titleBar.title = null
+            toolbar.addView(tabLayout, Toolbar.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+        } else if (!inline && parent === toolbar) {
+            toolbar.removeView(tabLayout)
+            binding.titleBar.setTitle(R.string.bookshelf)
+            binding.root.addView(tabLayout, 1, groupRowParams)
+        }
     }
 
     private val selectedGroup: BookGroup?
@@ -70,8 +115,8 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     private fun initView() {
         binding.viewPagerBookshelf.setEdgeEffectColor(primaryColor)
         tabLayout.isTabIndicatorFullWidth = false
-        tabLayout.tabMode = TabLayout.MODE_SCROLLABLE
-        tabLayout.setSelectedTabIndicatorColor(requireContext().accentColor)
+        val context = requireContext()
+        tabLayout.setSelectedTabIndicatorColor(context.accentColor)
         tabLayout.setupWithViewPager(binding.viewPagerBookshelf)
         binding.viewPagerBookshelf.offscreenPageLimit = 1
         binding.viewPagerBookshelf.adapter = adapter

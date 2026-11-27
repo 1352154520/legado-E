@@ -1,6 +1,9 @@
 package io.legado.app.model
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.BookType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
@@ -14,8 +17,8 @@ import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isSameNameAuthor
 import io.legado.app.help.book.readSimulating
+import io.legado.app.help.book.removeType
 import io.legado.app.help.book.simulatedTotalChapterNum
-import io.legado.app.help.book.update
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.globalExecutor
@@ -29,23 +32,61 @@ import io.legado.app.utils.mapIndexed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 @Suppress("MemberVisibilityCanBePrivate")
 object ReadManga : CoroutineScope by MainScope() {
     var inBookshelf = false
     var book: Book? = null
+    var superResolutionEnabled: Boolean
+        get() = book?.readConfig?.mangaSuperResolution == true
+        set(value) {
+            val current = book ?: return
+            current.config.mangaSuperResolution = value
+            launch(IO) {
+                runCatching { appDb.bookDao.saveReadConfig(current.bookUrl, current.readConfig) }
+                    .onFailure { AppLog.put("保存本书超分设置失败", it) }
+            }
+        }
     val executor = globalExecutor
+    fun updatePageSettings(update: Book.ReadConfig.() -> Unit) {
+        val current = book ?: return
+        current.config.update()
+        launch(IO) { appDb.bookDao.saveReadConfig(current.bookUrl, current.readConfig) }
+    }
+
+    val enableMangaHorizontalScroll: Boolean
+        get() = book?.readConfig?.enableMangaHorizontalScroll ?: AppConfig.enableMangaHorizontalScroll
+
+    val disableHorizontalPageSnap: Boolean
+        get() = book?.readConfig?.disableHorizontalPageSnap ?: AppConfig.disableHorizontalPageSnap
+
+    val disableMangaPageAnim: Boolean
+        get() = book?.readConfig?.disableMangaPageAnim ?: AppConfig.disableMangaPageAnim
+
+    val hideMangaTitle: Boolean
+        get() = book?.readConfig?.hideMangaTitle ?: AppConfig.hideMangaTitle
+
+    val disableMangaScale: Boolean
+        get() = book?.readConfig?.disableMangaScale ?: AppConfig.disableMangaScale
+
+    val disableClickScroll: Boolean
+        get() = book?.readConfig?.disableClickScroll ?: AppConfig.disableClickScroll
     var durChapterIndex = 0 //章节位置
     var chapterSize = 0//总章节
     var durChapterPos = 0
@@ -56,18 +97,22 @@ object ReadManga : CoroutineScope by MainScope() {
     var bookSource: BookSource? = null
     var readStartTime: Long = System.currentTimeMillis()
     private val readRecord = ReadRecord()
-    private val loadingChapters = arrayListOf<Int>()
+    private val loadingChapters = hashMapOf<Int, Book>()
     var simulatedChapterSize = 0
     var mCallback: Callback? = null
     var preDownloadTask: Job? = null
     val downloadedChapters = hashSetOf<Int>()
     val downloadFailChapters = hashMapOf<Int, Int>()
     val downloadScope = CoroutineScope(SupervisorJob() + IO)
+    private val progressSyncScope = MainScope()
+    private val progressSyncLock = Mutex()
+    private val progressOrder = compareBy(BookProgress::durChapterIndex, BookProgress::durChapterPos)
     val preDownloadSemaphore = Semaphore(2)
     var rateLimiter = ConcurrentRateLimiter(null)
     val mangaContents get() = buildMangaContent()
     val hasNextChapter get() = durChapterIndex < simulatedChapterSize - 1
 
+    @Synchronized
     fun resetData(book: Book) {
         ReadManga.book = book
         readRecord.bookName = book.name
@@ -89,6 +134,7 @@ object ReadManga : CoroutineScope by MainScope() {
         }
     }
 
+    @Synchronized
     fun upData(book: Book) {
         ReadManga.book = book
         chapterSize = appDb.bookChapterDao.getChapterCount(book.bookUrl)
@@ -140,15 +186,15 @@ object ReadManga : CoroutineScope by MainScope() {
     }
 
     @Synchronized
-    private fun addLoading(index: Int): Boolean {
-        if (loadingChapters.contains(index)) return false
-        loadingChapters.add(index)
+    private fun addLoading(index: Int, book: Book): Boolean {
+        if (this.book !== book || loadingChapters[index] === book) return false
+        loadingChapters[index] = book
         return true
     }
 
     @Synchronized
-    fun removeLoading(index: Int) {
-        loadingChapters.remove(index)
+    private fun removeLoading(index: Int, book: Book) {
+        if (loadingChapters[index] === book) loadingChapters.remove(index)
     }
 
     fun loadContent() {
@@ -173,15 +219,19 @@ object ReadManga : CoroutineScope by MainScope() {
     }
 
     private fun loadContent(index: Int) {
+        val book = book ?: return
         Coroutine.async {
-            val book = book!!
             val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index) ?: return@async
-            if (addLoading(index)) {
-                BookHelp.getContent(book, chapter)?.let {
-                    contentLoadFinish(chapter, it)
-                } ?: run {
-                    download(downloadScope, chapter)
-                }
+            if (!addLoading(index, book)) return@async
+            try {
+                val content = BookHelp.getContent(book, chapter)
+                if (content == null) download(book, chapter) else contentLoadFinish(book, chapter, content)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("加载漫画章节失败", e)
+                contentLoadFinish(book, chapter, null)
+            } finally {
+                if (!currentCoroutineContext().isActive) removeLoading(index, book)
             }
         }.onError {
             AppLog.put("加载正文出错\n${it.localizedMessage}")
@@ -191,51 +241,38 @@ object ReadManga : CoroutineScope by MainScope() {
     /**
      * 内容加载完成
      */
-    suspend fun contentLoadFinish(
+    private suspend fun contentLoadFinish(
+        book: Book,
         chapter: BookChapter,
         content: String?,
-        errorMsg: String = "加载内容失败",
-        canceled: Boolean = false
+        errorMsg: String = "加载内容失败"
     ) {
-        removeLoading(chapter.index)
-        if (canceled || chapter.index !in durChapterIndex - 1..durChapterIndex + 1) {
-            return
-        }
-        when (val offset = chapter.index - durChapterIndex) {
-            0 -> {
-                if (content == null) {
-                    mCallback?.loadFail(errorMsg)
-                    return
+        try {
+            if (this.book !== book || chapter.index !in durChapterIndex - 1..durChapterIndex + 1) return
+            val mangaChapter = content?.let { getManageChapter(book, chapter, it) }
+            withContext(Main.immediate) {
+                if (this@ReadManga.book !== book) return@withContext
+                val offset = chapter.index - durChapterIndex
+                if (offset !in -1..1) return@withContext
+                if (mangaChapter == null || (mangaChapter.imageCount == 0 && !chapter.isVolume)) {
+                    if (offset == 0) {
+                        mCallback?.loadFail(when {
+                            content == null -> errorMsg
+                            content.isEmpty() -> "正文内容为空"
+                            else -> "正文没有图片"
+                        })
+                    }
+                    return@withContext
                 }
-                if (content.isEmpty() && !chapter.isVolume) {
-                    mCallback?.loadFail("正文内容为空")
-                    return
-                }
-                val mangaChapter = getManageChapter(chapter, content)
-                if (mangaChapter.imageCount == 0 && !chapter.isVolume) {
-                    mCallback?.loadFail("正文没有图片")
-                    return
-                }
-                curMangaChapter = mangaChapter
-                mCallback?.upContent()
-            }
-
-            -1, 1 -> {
-                if (content == null || (!chapter.isVolume && content.isEmpty())) {
-                    return
-                }
-                val mangaChapter = getManageChapter(chapter, content)
-                if (mangaChapter.imageCount == 0 && !chapter.isVolume) {
-                    return
-                }
-
                 when (offset) {
                     -1 -> prevMangaChapter = mangaChapter
+                    0 -> curMangaChapter = mangaChapter
                     1 -> nextMangaChapter = mangaChapter
                 }
-
                 mCallback?.upContent()
             }
+        } finally {
+            removeLoading(chapter.index, book)
         }
     }
 
@@ -251,13 +288,13 @@ object ReadManga : CoroutineScope by MainScope() {
         curMangaChapter?.let {
             curFinish = true
             items.addAll(it.pages)
-            durChapterPos = if (it.imageCount > 0) {
+            val pageIndex = if (it.imageCount > 0) {
                 durChapterPos.coerceIn(0, it.imageCount - 1)
             } else {
                 0
             }
-            pos += durChapterPos
-            if (!AppConfig.hideMangaTitle && it.imageCount > 0) {
+            pos += pageIndex
+            if (it.imageCount > 0 && it.pages.firstOrNull() is ReaderLoading) {
                 pos++
             }
         }
@@ -271,12 +308,13 @@ object ReadManga : CoroutineScope by MainScope() {
     /**
      * 加载下一章
      */
-    fun moveToNextChapter(toFirst: Boolean = false): Boolean {
+    fun moveToNextChapter(toFirst: Boolean = false, pageIndex: Int? = null): Boolean {
         if (durChapterIndex < simulatedChapterSize - 1) {
             if (toFirst) {
                 mCallback?.showLoading()
                 durChapterPos = 0
             }
+            pageIndex?.let { durChapterPos = it }
             durChapterIndex++
             prevMangaChapter = curMangaChapter
             curMangaChapter = nextMangaChapter
@@ -298,12 +336,13 @@ object ReadManga : CoroutineScope by MainScope() {
         }
     }
 
-    fun moveToPrevChapter(toFirst: Boolean = false): Boolean {
+    fun moveToPrevChapter(toFirst: Boolean = false, pageIndex: Int? = null): Boolean {
         if (durChapterIndex > 0) {
             if (toFirst) {
                 mCallback?.showLoading()
                 durChapterPos = 0
             }
+            pageIndex?.let { durChapterPos = it }
             durChapterIndex--
             nextMangaChapter = curMangaChapter
             curMangaChapter = prevMangaChapter
@@ -325,17 +364,20 @@ object ReadManga : CoroutineScope by MainScope() {
         preDownload()
     }
 
-    fun saveRead(pageChanged: Boolean = false) {
+    fun saveRead(pageChanged: Boolean = false, syncOnPause: Boolean = false) {
+        val book = book ?: return
+        val chapterIndex = durChapterIndex
+        val pageIndex = durChapterPos.coerceAtLeast(0)
+        val compareCloudProgress = AppConfig.syncBookProgressPlus
         executor.execute {
             kotlin.runCatching {
-                val book = book ?: return@execute
                 book.lastCheckCount = 0
                 book.durChapterTime = System.currentTimeMillis()
-                val chapterChanged = book.durChapterIndex != durChapterIndex
-                book.durChapterIndex = durChapterIndex
-                book.durChapterPos = durChapterPos
+                val chapterChanged = book.durChapterIndex != chapterIndex
+                book.durChapterIndex = chapterIndex
+                book.durChapterPos = pageIndex
                 if (!pageChanged || chapterChanged) {
-                    appDb.bookChapterDao.getChapter(book.bookUrl, durChapterIndex)?.let {
+                    appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)?.let {
                         book.durChapterTitle = it.getDisplayTitle(
                             ContentProcessor.get(book.name, book.origin).getTitleReplaceRules(),
                             book.getUseReplaceRule(),
@@ -343,7 +385,25 @@ object ReadManga : CoroutineScope by MainScope() {
                         )
                     }
                 }
-                appDb.bookDao.update(book)
+                appDb.bookDao.saveMangaProgress(
+                    book.bookUrl, book.durChapterTime, chapterIndex, pageIndex, book.durChapterTitle
+                )
+                if (syncOnPause && AppConfig.syncBookProgress) {
+                    val savedProgress = BookProgress(book)
+                    val bookUrl = book.bookUrl
+                    progressSyncScope.launch {
+                        progressSyncLock.withLock {
+                            withContext(IO) {
+                                val remote = if (compareCloudProgress) AppWebDav.getBookProgress(book) else null
+                                if (remote == null || progressOrder.compare(remote, savedProgress) < 0) {
+                                    AppWebDav.uploadBookProgress(savedProgress) {
+                                        appDb.bookDao.upSyncTime(bookUrl, System.currentTimeMillis())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }.onFailure {
                 AppLog.put("保存漫画阅读进度信息出错\n$it", it)
             }
@@ -427,8 +487,8 @@ object ReadManga : CoroutineScope by MainScope() {
             downloadedChapters.add(chapter.index)
         } else {
             delay(1000)
-            if (addLoading(index)) {
-                download(downloadScope, chapter, preDownloadSemaphore)
+            if (addLoading(index, book)) {
+                download(book, chapter, preDownloadSemaphore)
             }
         }
     }
@@ -437,27 +497,45 @@ object ReadManga : CoroutineScope by MainScope() {
      * 获取正文
      */
     private suspend fun download(
-        scope: CoroutineScope,
+        book: Book,
         chapter: BookChapter,
         semaphore: Semaphore? = null,
     ) {
-        val book = book ?: return removeLoading(chapter.index)
+        if (this.book !== book) return removeLoading(chapter.index, book)
         val bookSource = bookSource
         if (bookSource != null) {
-            downloadNetworkContent(bookSource, scope, chapter, book, semaphore, success = {
-                downloadedChapters.add(chapter.index)
-                downloadFailChapters.remove(chapter.index)
-                contentLoadFinish(chapter, it)
+            downloadNetworkContent(bookSource, downloadScope, chapter, book, semaphore, success = {
+                if (this.book === book) {
+                    downloadedChapters.add(chapter.index)
+                    downloadFailChapters.remove(chapter.index)
+                }
+                contentLoadFinish(book, chapter, it)
             }, error = {
-                downloadFailChapters[chapter.index] =
-                    (downloadFailChapters[chapter.index] ?: 0) + 1
-                contentLoadFinish(chapter, null)
+                if (this.book === book) {
+                    downloadFailChapters[chapter.index] =
+                        (downloadFailChapters[chapter.index] ?: 0) + 1
+                }
+                contentLoadFinish(book, chapter, null)
             }, cancel = {
-                contentLoadFinish(chapter, null, canceled = true)
+                removeLoading(chapter.index, book)
             })
         } else {
-            contentLoadFinish(chapter, null, "加载内容失败 没有书源")
+            contentLoadFinish(book, chapter, null, "加载内容失败 没有书源")
         }
+    }
+
+    @Synchronized
+    fun changeSource(newBook: Book, chapters: List<BookChapter>) {
+        val oldBook = book
+        oldBook?.migrateTo(newBook, chapters)
+        newBook.removeType(BookType.updateError)
+        appDb.runInTransaction {
+            oldBook?.delete()
+            appDb.bookDao.insert(newBook)
+            appDb.bookChapterDao.insert(*chapters.toTypedArray())
+        }
+        resetData(newBook)
+        loadContent()
     }
 
     @Synchronized
@@ -470,30 +548,23 @@ object ReadManga : CoroutineScope by MainScope() {
         book.lastCheckTime = System.currentTimeMillis()
         val oldBook = book.copy()
         WebBook.getChapterList(this, bookSource, book).onSuccess(IO) { cList ->
-            ensureActive()
-            if (cList.size > chapterSize) {
-                if (oldBook.bookUrl == book.bookUrl) {
-                    appDb.bookDao.update(book)
-                } else {
-                    appDb.bookDao.replace(oldBook, book)
+            synchronized(this@ReadManga) {
+                ensureActive()
+                if (this@ReadManga.book !== book || cList.size <= chapterSize) return@onSuccess
+                appDb.runInTransaction {
+                    if (oldBook.bookUrl == book.bookUrl) {
+                        appDb.bookDao.update(book)
+                    } else {
+                        appDb.bookDao.replace(oldBook, book)
+                    }
+                    appDb.bookChapterDao.delByBook(oldBook.bookUrl)
+                    appDb.bookChapterDao.insert(*cList.toTypedArray())
+                }
+                if (oldBook.bookUrl != book.bookUrl) {
                     BookHelp.updateCacheFolder(oldBook, book)
                 }
-                appDb.bookChapterDao.delByBook(oldBook.bookUrl)
-                appDb.bookChapterDao.insert(*cList.toTypedArray())
                 onChapterListUpdated(book, false)
                 nextMangaChapter ?: loadContent(durChapterIndex + 1)
-            }
-        }
-    }
-
-    fun uploadProgress(successAction: (() -> Unit)? = null) {
-        book?.let {
-            launch(IO) {
-                AppWebDav.uploadBookProgress(it) {
-                    successAction?.invoke()
-                }
-                ensureActive()
-                it.update()
             }
         }
     }
@@ -509,23 +580,26 @@ object ReadManga : CoroutineScope by MainScope() {
     ) {
         if (!AppConfig.syncBookProgress) return
         val book = book ?: return
-        Coroutine.async {
-            AppWebDav.getBookProgress(book)
+        Coroutine.async(progressSyncScope) {
+            progressSyncLock.withLock { AppWebDav.getBookProgress(book) }
         }.onError {
             AppLog.put("拉取阅读进度失败", it)
         }.onSuccess { progress ->
-            if (progress == null || progress.durChapterIndex < book.durChapterIndex ||
-                (progress.durChapterIndex == book.durChapterIndex
-                        && progress.durChapterPos < book.durChapterPos)
-            ) {
+            if (ReadManga.book !== book || mCallback == null) return@onSuccess
+            val local = BookProgress(book).copy(durChapterIndex = durChapterIndex, durChapterPos = durChapterPos)
+            val comparison = progress?.let { progressOrder.compare(it, local) } ?: -1
+            if (comparison < 0) {
                 // 服务器没有进度或者进度比服务器快，上传现有进度
-                Coroutine.async {
-                    AppWebDav.uploadBookProgress(BookProgress(book), uploadSuccessAction)
-                    book.update()
+                Coroutine.async(progressSyncScope) {
+                    progressSyncLock.withLock {
+                        if (ReadManga.book === book && mCallback != null &&
+                            local.durChapterIndex == durChapterIndex && local.durChapterPos == durChapterPos
+                        ) {
+                            AppWebDav.uploadBookProgress(local, uploadSuccessAction)
+                        }
+                    }
                 }
-            } else if (progress.durChapterIndex > book.durChapterIndex ||
-                progress.durChapterPos > book.durChapterPos
-            ) {
+            } else if (comparison > 0 && progress != null) {
                 // 进度比服务器慢，执行传入动作
                 newProgressAction?.invoke(progress)
             } else {
@@ -560,6 +634,7 @@ object ReadManga : CoroutineScope by MainScope() {
         mCallback?.loadFail(msg, retry)
     }
 
+    @Synchronized
     fun onChapterListUpdated(newBook: Book, loadContent: Boolean = true) {
         if (newBook.isSameNameAuthor(book)) {
             book = newBook
@@ -587,22 +662,29 @@ object ReadManga : CoroutineScope by MainScope() {
      * 取消注册回调
      */
     fun unregister(cb: Callback) {
-        if (mCallback === cb) {
-            mCallback = null
-        }
+        if (mCallback !== cb) return
+        mCallback = null
         preDownloadTask?.cancel()
         preDownloadTask = null
         downloadScope.coroutineContext.cancelChildren()
         coroutineContext.cancelChildren()
     }
 
-    private suspend fun getManageChapter(chapter: BookChapter, content: String): MangaChapter {
+    private suspend fun getManageChapter(book: Book, chapter: BookChapter, content: String): MangaChapter {
+        val localBook = book.takeIf { it.isLocal }
+        val localRevision = localBook?.getVariable("localImageRevision")
+        val totalChapters = chapterSize
         val list = BookHelp.flowImages(chapter, content)
             .distinctUntilChanged().mapIndexed { index, src ->
                 MangaPage(
                     chapterIndex = chapter.index,
-                    chapterSize = chapterSize,
-                    mImageUrl = src,
+                    chapterSize = totalChapters,
+                    mImageUrl = if (localBook != null) {
+                        android.net.Uri.Builder().scheme("legado-manga").authority("image")
+                            .appendQueryParameter("book", localBook.bookUrl)
+                            .appendQueryParameter("revision", localRevision)
+                            .appendQueryParameter("src", src).build().toString()
+                    } else src,
                     index = index,
                     mChapterName = chapter.title
                 )
@@ -614,7 +696,7 @@ object ReadManga : CoroutineScope by MainScope() {
             it.imageCount = imageCount
         }
 
-        if (AppConfig.hideMangaTitle && imageCount > 0) {
+        if (hideMangaTitle && imageCount > 0) {
             return MangaChapter(chapter, list, imageCount)
         }
 

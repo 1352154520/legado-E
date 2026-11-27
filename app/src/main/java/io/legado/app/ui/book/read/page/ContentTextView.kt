@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.read.page
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.util.AttributeSet
@@ -10,6 +11,7 @@ import io.legado.app.R
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.association.OpenUrlConfirmActivity
 import io.legado.app.ui.book.read.page.delegate.PageDelegate
@@ -29,6 +31,7 @@ import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.utils.activity
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.getCompatColor
+import io.legado.app.utils.isWideTabletLandscape
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
@@ -49,6 +52,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     }
     private var callBack: CallBack
     private val visibleRect = ChapterProvider.visibleRect
+    private val dividerPaint = Paint().apply { strokeWidth = resources.displayMetrics.density }
     val selectStart = TextPos(0, -1, -1)
     private val selectEnd = TextPos(0, -1, -1)
     var textPage: TextPage = TextPage()
@@ -92,11 +96,16 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         }
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (isMainView) requestLayout()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
         if (!isMainView) return
-        ChapterProvider.upViewSize(w, h)
-        textPage.format()
+        ChapterProvider.upViewSize(width, height, context.isWideTabletLandscape(width))
+        if (changed) textPage.format()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -108,6 +117,12 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         check(!visibleRect.isEmpty) { "visibleRect 为空" }
         canvas.clipRect(visibleRect)
         drawPage(canvas)
+        if (textPage.doublePage && width > height) {
+            dividerPaint.color = ReadBookConfig.textColor
+            dividerPaint.alpha = 80
+            val center = width / 2f
+            canvas.drawLine(center, visibleRect.top, center, visibleRect.bottom, dividerPaint)
+        }
     }
 
     /**

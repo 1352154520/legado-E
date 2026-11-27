@@ -26,6 +26,12 @@
     </group>
 
     <item
+        android:id="@+id/menu_manga_super_resolution"
+        android:checkable="true"
+        android:title="@string/manga_super_resolution"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_pre_manga_number"
         android:title="@string/pre_download"
         app:showAsAction="never" />

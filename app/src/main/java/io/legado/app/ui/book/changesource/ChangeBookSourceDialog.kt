@@ -60,11 +60,16 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
     Toolbar.OnMenuItemClickListener,
     ChangeBookSourceAdapter.CallBack {
 
-    constructor(name: String, author: String) : this() {
+    constructor(name: String, author: String, initialGroups: String = "") : this() {
         arguments = Bundle().apply {
             putString("name", name)
             putString("author", author)
+            putString(ARG_INITIAL_GROUPS, initialGroups)
         }
+    }
+
+    companion object {
+        internal const val ARG_INITIAL_GROUPS = "initialGroups"
     }
 
     private val binding by viewBinding(DialogBookChangeSourceBinding::bind)
@@ -80,14 +85,14 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
         }
     private val searchFinishCallback: (isEmpty: Boolean) -> Unit = {
         if (it) {
-            val searchGroup = AppConfig.searchGroup
+            val searchGroup = viewModel.searchGroup
             if (searchGroup.isNotEmpty()) {
                 lifecycleScope.launch {
                     context?.alert("搜索结果为空") {
                         setMessage("${searchGroup}分组搜索结果为空,是否切换到全部分组")
                         cancelButton()
                         okButton {
-                            AppConfig.searchGroup = ""
+                            viewModel.searchGroup = ""
                             upGroupMenuName()
                             viewModel.startSearch()
                         }
@@ -301,9 +306,9 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
             else -> if (item?.groupId == R.id.source_group && !item.isChecked) {
                 item.isChecked = true
                 if (item.title.toString() == getString(R.string.all_source)) {
-                    AppConfig.searchGroup = ""
+                    viewModel.searchGroup = ""
                 } else {
-                    AppConfig.searchGroup = item.title.toString()
+                    viewModel.searchGroup = item.title.toString()
                 }
                 upGroupMenuName()
                 lifecycleScope.launch(IO) {
@@ -420,7 +425,7 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
     private fun upGroupMenu() {
         binding.toolBar.menu.findItem(R.id.menu_group)?.run {
             subMenu?.transaction { menu ->
-                val selectedGroup = AppConfig.searchGroup
+                val selectedGroup = viewModel.searchGroup
                 menu.removeGroup(R.id.source_group)
                 val allItem = menu.add(R.id.source_group, Menu.NONE, Menu.NONE, R.string.all_source)
                 var hasSelectedGroup = false
@@ -433,12 +438,10 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
                     }
                 }
                 menu.setGroupCheckable(R.id.source_group, true, true)
-                if (hasSelectedGroup) {
-                    title = getString(R.string.group) + "(" + AppConfig.searchGroup + ")"
-                } else {
+                if (!hasSelectedGroup && selectedGroup.isEmpty()) {
                     allItem.isChecked = true
-                    title = getString(R.string.group)
                 }
+                upGroupMenuName()
             }
         }
     }
@@ -448,7 +451,7 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
      */
     private fun upGroupMenuName() {
         val menuGroup = binding.toolBar.menu.findItem(R.id.menu_group)
-        val searchGroup = AppConfig.searchGroup
+        val searchGroup = viewModel.searchGroup
         if (searchGroup.isEmpty()) {
             menuGroup?.title = getString(R.string.group)
         } else {

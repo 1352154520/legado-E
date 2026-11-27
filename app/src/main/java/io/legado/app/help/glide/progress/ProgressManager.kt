@@ -1,52 +1,36 @@
 package io.legado.app.help.glide.progress
 
 import io.legado.app.model.analyzeRule.AnalyzeUrl
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 进度监听器管理类
  * 加入图片加载进度监听，加入Https支持
  */
 object ProgressManager {
-    private val listenersMap = ConcurrentHashMap<String, OnProgressListener>()
+    // Registrations and notifications are dispatched on the main thread.
+    private val listenersMap = mutableMapOf<String, MutableSet<OnProgressListener>>()
 
     val LISTENER = object : ProgressResponseBody.InternalProgressListener {
-        override fun onProgress(url: String, bytesRead: Long, totalBytes: Long) {
-            getProgressListener(url)?.let {
-                var percentage = (bytesRead * 1f / totalBytes * 100f).toInt()
-                var isComplete = percentage >= 100
-                if (percentage <= -100) {
-                    percentage = 0
-                    isComplete = true
-                }
-                it.invoke(isComplete, percentage, bytesRead, totalBytes)
-                if (isComplete) {
-                    removeListener(url)
-                }
+        override fun onProgress(url: String, bytesRead: Long, totalBytes: Long, complete: Boolean) {
+            val listeners = listenersMap[url] ?: return
+            val percentage = when {
+                complete -> 100
+                totalBytes > 0 -> (bytesRead * 100.0 / totalBytes).toInt().coerceIn(0, 99)
+                else -> 0
             }
+            listeners.toList().forEach { it(complete, percentage, bytesRead, totalBytes) }
         }
     }
 
-    fun addListener(url: String, listener: OnProgressListener) {
-        if (url.isNotEmpty()) {
-            val url = getUrlNoOption(url)
-            listenersMap[url] = listener
-            listener.invoke(false, 1, 0, 0)
-        }
-    }
-
-    fun removeListener(url: String) {
-        if (url.isNotEmpty()) {
-            val url = getUrlNoOption(url)
-            listenersMap.remove(url)
-        }
-    }
-
-    fun getProgressListener(url: String): OnProgressListener? {
-        return if (url.isEmpty() || listenersMap.isEmpty()) {
-            null
-        } else {
-            listenersMap[url]
+    fun addListener(url: String, listener: OnProgressListener): (() -> Unit)? {
+        if (url.isEmpty()) return null
+        val key = getUrlNoOption(url)
+        listenersMap.getOrPut(key, ::mutableSetOf).add(listener)
+        return {
+            listenersMap[key]?.let { listeners ->
+                listeners.remove(listener)
+                if (listeners.isEmpty()) listenersMap.remove(key)
+            }
         }
     }
 

@@ -126,6 +126,7 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
         fun upChapterList(searchKey: String?)
 
         fun clearDisplayTitle()
+        fun refreshCbzTitles()
 
         fun upAdapter()
     }

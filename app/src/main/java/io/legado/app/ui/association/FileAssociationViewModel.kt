@@ -43,6 +43,12 @@ class FileAssociationViewModel(application: Application) : BaseAssociationViewMo
     }
 
     private fun dispatch(fileDoc: FileDoc) {
+        // These binary formats cannot be JSON. Avoid a large skip on document providers
+        // while sniffing the tail of a multi-GB archive.
+        if (fileDoc.name.endsWith(".cbz", true) || fileDoc.name.endsWith(".epub", true)) {
+            importBookLiveData.postValue(fileDoc.uri)
+            return
+        }
         kotlin.runCatching {
             if (fileDoc.openInputStream().getOrNull().isJson()) {
                 importJson(fileDoc.uri)

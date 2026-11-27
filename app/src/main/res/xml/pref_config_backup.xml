@@ -92,11 +92,12 @@
             android:title="@string/restore_ignore"
             app:iconSpaceReserved="false" />
 
-        <io.legado.app.lib.prefs.SwitchPreference
-            android:defaultValue="true"
-            android:key="onlyLatestBackup"
-            android:summary="@string/only_latest_backup_s"
-            android:title="@string/only_latest_backup_t"
+        <io.legado.app.lib.prefs.NameListPreference
+            android:key="backupKeepCount"
+            android:summary="@string/backup_retention_summary"
+            android:title="@string/backup_keep_count"
+            app:entries="@array/backup_keep_counts"
+            app:entryValues="@array/backup_keep_count_values"
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.SwitchPreference

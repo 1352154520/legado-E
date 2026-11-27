@@ -7,6 +7,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.core.view.get
+import androidx.lifecycle.lifecycleScope
+import io.legado.app.data.appDb
+import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.launch
 import com.github.liuyueyi.quick.transfer.constants.TransType
 import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
@@ -23,6 +27,7 @@ import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.read.ReadBookActivity
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.font.FontSelectDialog
 import io.legado.app.utils.ChineseUtils
 import io.legado.app.utils.ColorUtils
@@ -134,9 +139,16 @@ class ReadStyleDialog : BaseDialogFragment(R.layout.dialog_read_book_style),
             TipConfigDialog().show(childFragmentManager, "tipConfigDialog")
         }
         rgPageAnim.setOnCheckedChangeListener { _, checkedId ->
-            ReadBook.book?.setPageAnim(-1)
-            ReadBookConfig.pageAnim = binding.rgPageAnim.getIndexById(checkedId)
+            val animation = binding.rgPageAnim.getIndexById(checkedId)
+            if (animation < 0) return@setOnCheckedChangeListener
+            ReadBook.book?.let { book ->
+                book.setPageAnim(animation)
+                lifecycleScope.launch(IO) {
+                    appDb.bookDao.saveReadConfig(book.bookUrl, book.readConfig)
+                }
+            }
             callBack?.upPageAnim()
+            ChapterProvider.upLayout()
             ReadBook.loadContent(false)
         }
         cbShareLayout.onCheckedChangeListener = { _, isChecked ->

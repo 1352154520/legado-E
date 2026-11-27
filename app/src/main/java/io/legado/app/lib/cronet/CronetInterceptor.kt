@@ -28,8 +28,7 @@ class CronetInterceptor(private val cookieJar: CookieJar) : Interceptor {
         if (!CronetLoader.install() || cronetEngine == null) {
             return chain.proceed(original)
         }
-        val cronetException: Exception
-        try {
+        val cronet = try {
             val builder: Request.Builder = original.newBuilder()
             //移除Keep-Alive,手动设置会导致400 BadRequest
             builder.removeHeader("Keep-Alive")
@@ -51,23 +50,23 @@ class CronetInterceptor(private val cookieJar: CookieJar) : Interceptor {
                 newReq = CookieManager.loadRequest(newReq)
             }
 
-            return proceedWithCronet(newReq, chain.call(), chain.readTimeoutMillis())!!
-        } catch (e: Exception) {
-            cronetException = e
+            proceedWithCronet(newReq, chain.call(), chain.readTimeoutMillis())!!
+        } catch (cronetException: Exception) {
             //不能抛出错误,抛出错误会导致应用崩溃
             //遇到Cronet处理有问题时的情况，如证书过期等等，回退到okhttp处理
-            if (!e.message.toString().contains("ERR_CERT_", true)
-                && !e.message.toString().contains("ERR_SSL_", true)
+            if (!cronetException.message.toString().contains("ERR_CERT_", true)
+                && !cronetException.message.toString().contains("ERR_SSL_", true)
             ) {
-                e.printOnDebug()
+                cronetException.printOnDebug()
+            }
+            try {
+                return chain.proceed(original)
+            } catch (e: Exception) {
+                e.addSuppressed(cronetException)
+                throw e
             }
         }
-        try {
-            return chain.proceed(original)
-        } catch (e: Exception) {
-            e.addSuppressed(cronetException)
-            throw e
-        }
+        return MynosCronetFallback.finish(chain, original, cronet)
     }
 
     @SuppressLint("ObsoleteSdkInt")

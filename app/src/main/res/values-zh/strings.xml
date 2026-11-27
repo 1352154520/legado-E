@@ -1,4 +1,5 @@
 <resources>
+    <string name="cbz_toc_page_counts">显示 CBZ 章节页数</string>
     <!--App-->
     <string name="app_name">阅读</string>
     <string name="app_name_a">阅读·A</string>
@@ -63,6 +64,10 @@
     <string name="layout_grid4">网格四列</string>
     <string name="layout_grid5">网格五列</string>
     <string name="layout_grid6">网格六列</string>
+    <string name="layout_grid_auto">自动网格</string>
+    <string name="layout_grid_custom">自定义列数</string>
+    <string name="bookshelf_portrait_columns">竖屏列数</string>
+    <string name="bookshelf_landscape_columns">横屏列数</string>
     <string name="bookshelf_layout">书架布局</string>
     <string name="view">视图</string>
     <string name="book_library">书城</string>

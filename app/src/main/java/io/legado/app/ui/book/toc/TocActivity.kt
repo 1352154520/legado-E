@@ -16,6 +16,7 @@ import io.legado.app.base.VMBaseActivity
 import io.legado.app.data.entities.Book
 import io.legado.app.databinding.ActivityChapterListBinding
 import io.legado.app.help.book.isLocalTxt
+import io.legado.app.help.book.isCbz
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryTextColor
@@ -119,6 +120,10 @@ class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
             AppConfig.tocUiUseReplace
         menu.findItem(R.id.menu_load_word_count)?.isChecked =
             AppConfig.tocCountWords
+        menu.findItem(R.id.menu_cbz_page_counts)?.apply {
+            isVisible = tabLayout.selectedTabPosition == 0 && viewModel.bookData.value?.isCbz == true
+            isChecked = AppConfig.showCbzTocPageCounts
+        }
         menu.findItem(R.id.menu_split_long_chapter)?.isChecked =
             viewModel.bookData.value?.getSplitLongChapter() == true
         return super.onMenuOpened(featureId, menu)
@@ -155,6 +160,12 @@ class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
             R.id.menu_load_word_count -> {
                 AppConfig.tocCountWords = !item.isChecked
                 viewModel.upChapterListAdapter()
+            }
+
+            R.id.menu_cbz_page_counts -> {
+                AppConfig.showCbzTocPageCounts = !item.isChecked
+                item.isChecked = AppConfig.showCbzTocPageCounts
+                viewModel.chapterListCallBack?.refreshCbzTitles()
             }
 
             R.id.menu_export_bookmark -> exportDir.launch {

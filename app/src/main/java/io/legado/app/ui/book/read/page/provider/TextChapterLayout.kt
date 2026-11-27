@@ -78,6 +78,7 @@ class TextChapterLayout(
     private var listener: LayoutProgressListener? = textChapter
 
     private val paddingLeft = ChapterProvider.paddingLeft
+    private val rightPageStart = ChapterProvider.rightPageStart
     private val paddingRight = ChapterProvider.paddingRight
     private val paddingTop = ChapterProvider.paddingTop
 
@@ -1276,7 +1277,7 @@ class TextChapterLayout(
             if (doublePage && absStartX < viewWidth / 2) {
                 //当前页面左列结束
                 textPage.leftLineSize = textPage.lineSize
-                absStartX = viewWidth / 2 + paddingLeft
+                absStartX = rightPageStart
             } else {
                 //当前页面结束,设置各种值
                 if (textPage.leftLineSize == 0) {

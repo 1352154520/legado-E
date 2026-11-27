@@ -10,7 +10,7 @@ import io.legado.app.databinding.ItemBookshelfGrid2Binding
 import io.legado.app.databinding.ItemBookshelfGridBinding
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
-import io.legado.app.utils.gone
+import io.legado.app.ui.main.bookshelf.bindCaption
 import io.legado.app.utils.invisible
 import io.legado.app.utils.visible
 import splitties.views.onLongClick
@@ -34,12 +34,7 @@ class BooksAdapterGrid(context: Context, private val callBack: CallBack) :
         when (binding) {
             is ItemBookshelfGridBinding -> binding.run {
                 if (payloads.isEmpty()) {
-                    if (showBookname == 0) {
-                        tvName.visible()
-                        tvName.text = item.name
-                    } else {
-                        tvName.gone()
-                    }
+                    bindCaption(item, showBookname == 0)
                     ivCover.load(item, false)
                     upRefresh(binding, item)
                 } else {
@@ -47,7 +42,7 @@ class BooksAdapterGrid(context: Context, private val callBack: CallBack) :
                         val bundle = payloads[i] as Bundle
                         bundle.keySet().forEach {
                             when (it) {
-                                "name" -> tvName.text = item.name
+                                "name", "dur" -> bindCaption(item, showBookname == 0)
                                 "cover" -> ivCover.load(
                                     item,
                                     false

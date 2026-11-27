@@ -9,6 +9,7 @@ import android.view.View
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.help.book.cbzChapterDisplayTitle
 import io.legado.app.base.VMBaseFragment
 import io.legado.app.constant.EventBus
 import io.legado.app.data.appDb
@@ -84,8 +85,7 @@ class ChapterListFragment : VMBaseFragment<TocViewModel>(R.layout.fragment_chapt
         lifecycleScope.launch {
             upChapterList(null)
             durChapterIndex = book.durChapterIndex
-            binding.tvCurrentChapterInfo.text =
-                "${book.durChapterTitle}(${book.durChapterIndex + 1}/${book.simulatedTotalChapterNum()})"
+            updateCurrentChapterInfo(book)
             initCacheFileNames(book)
         }
     }
@@ -150,6 +150,18 @@ class ChapterListFragment : VMBaseFragment<TocViewModel>(R.layout.fragment_chapt
             mLayoutManager.scrollToPositionWithOffset(scrollPos, 0)
             adapter.upDisplayTitles(scrollPos)
         }
+    }
+
+    override fun refreshCbzTitles() {
+        adapter.refreshCbzTitles()
+        book?.let(::updateCurrentChapterInfo)
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun updateCurrentChapterInfo(book: Book) {
+        val title = book.cbzChapterDisplayTitle(book.durChapterTitle)
+        binding.tvCurrentChapterInfo.text =
+            "$title (${book.durChapterIndex + 1}/${book.simulatedTotalChapterNum()})"
     }
 
     override fun clearDisplayTitle() {

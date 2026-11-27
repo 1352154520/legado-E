@@ -1,5 +1,7 @@
 package io.legado.app.ui.main.bookshelf.style2
 
+import io.legado.app.help.book.cbzChapterDisplayTitle
+
 import android.content.Context
 import android.os.Bundle
 import android.view.ViewGroup
@@ -60,8 +62,8 @@ class BooksAdapterList(context: Context, callBack: CallBack) :
         fun onBind(item: Book, position: Int) = binding.run {
             tvName.text = item.name
             tvAuthor.text = item.author
-            tvRead.text = item.durChapterTitle
-            tvLast.text = item.latestChapterTitle
+            tvRead.text = item.cbzChapterDisplayTitle(item.durChapterTitle)
+            tvLast.text = item.cbzChapterDisplayTitle(item.latestChapterTitle)
             ivCover.load(item, false)
             flHasNew.visible()
             ivAuthor.visible()
@@ -80,8 +82,8 @@ class BooksAdapterList(context: Context, callBack: CallBack) :
                         when (it) {
                             "name" -> tvName.text = item.name
                             "author" -> tvAuthor.text = item.author
-                            "dur" -> tvRead.text = item.durChapterTitle
-                            "last" -> tvLast.text = item.latestChapterTitle
+                            "dur" -> tvRead.text = item.cbzChapterDisplayTitle(item.durChapterTitle)
+                            "last" -> tvLast.text = item.cbzChapterDisplayTitle(item.latestChapterTitle)
                             "cover" -> ivCover.load(
                                 item,
                                 false
@@ -129,8 +131,8 @@ class BooksAdapterList(context: Context, callBack: CallBack) :
         fun onBind(item: Book, position: Int) = binding.run {
             tvName.text = item.name
             tvAuthor.text = item.author
-            tvRead.text = item.durChapterTitle
-            tvLast.text = item.latestChapterTitle
+            tvRead.text = item.cbzChapterDisplayTitle(item.durChapterTitle)
+            tvLast.text = item.cbzChapterDisplayTitle(item.latestChapterTitle)
             ivCover.load(item, false)
             flHasNew.visible()
             ivAuthor.visible()
@@ -148,8 +150,8 @@ class BooksAdapterList(context: Context, callBack: CallBack) :
                         when (it) {
                             "name" -> tvName.text = item.name
                             "author" -> tvAuthor.text = item.author
-                            "dur" -> tvRead.text = item.durChapterTitle
-                            "last" -> tvLast.text = item.latestChapterTitle
+                            "dur" -> tvRead.text = item.cbzChapterDisplayTitle(item.durChapterTitle)
+                            "last" -> tvLast.text = item.cbzChapterDisplayTitle(item.latestChapterTitle)
                             "cover" -> ivCover.load(
                                 item,
                                 false
