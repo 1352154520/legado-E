@@ -9,13 +9,11 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.data.entities.BookProgress
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isCbz
 import io.legado.app.help.book.isLocalModified
-import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ReadManga
@@ -86,7 +84,9 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
             return
         }
 
-        if ((ReadManga.chapterSize == 0 || book.isLocalModified()) && !loadChapterListAwait(book)) {
+        if ((ReadManga.chapterSize == 0 || LocalBook.needsCbzTocRefresh(book) || book.isLocalModified())
+            && !loadChapterListAwait(book)
+        ) {
             return
         }
 
@@ -99,14 +99,10 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
 
         if (ReadManga.chapterChanged) {
             // 有章节跳转不同步阅读进度
+            ReadManga.saveRead(positionChanged = true)
             ReadManga.chapterChanged = false
         } else if (ReadManga.inBookshelf) {
-            if (AppConfig.syncBookProgressPlus) {
-                ReadManga.syncProgress(
-                    { progress -> ReadManga.mCallback?.sureNewProgress(progress) })
-            } else {
-                syncBookProgress(book)
-            }
+            ReadManga.syncProgress()
         }
 
         //自动换源
@@ -119,11 +115,9 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
     private suspend fun loadChapterListAwait(book: Book): Boolean {
         if (book.isLocal) {
             return try {
-                val chapters = LocalBook.getChapterList(book)
-                appDb.bookChapterDao.delByBook(book.bookUrl)
-                appDb.bookChapterDao.insert(*chapters.toTypedArray())
-                appDb.bookDao.update(book)
-                ReadManga.onChapterListUpdated(book)
+                LocalBook.replaceChapterList(book)
+                if (book.isCbz) ReadManga.resetData(book)
+                ReadManga.onChapterListUpdated(book, loadContent = !book.isCbz)
                 true
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
@@ -220,33 +214,6 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
     /**
      * 同步进度
      */
-    fun syncBookProgress(
-        book: Book,
-        alertSync: ((progress: BookProgress) -> Unit)? = null
-    ) {
-        if (!AppConfig.syncBookProgress) return
-        execute {
-            AppWebDav.getBookProgress(book)
-        }.onError {
-            AppLog.put("拉取阅读进度失败《${book.name}》\n${it.localizedMessage}", it)
-        }.onSuccess { progress ->
-            progress ?: return@onSuccess
-            if (progress.durChapterIndex == book.durChapterIndex && progress.durChapterPos == book.durChapterPos) {
-                return@onSuccess
-            }
-            if (progress.durChapterIndex < book.durChapterIndex ||
-                (progress.durChapterIndex == book.durChapterIndex
-                        && progress.durChapterPos < book.durChapterPos)
-            ) {
-                alertSync?.invoke(progress)
-            } else if (progress.durChapterIndex < book.simulatedTotalChapterNum()) {
-                ReadManga.setProgress(progress)
-                AppLog.put("自动同步阅读进度成功《${book.name}》 ${progress.durChapterTitle}")
-                context.toastOnUi("已同步最新漫画阅读进度")
-            }
-        }
-    }
-
     /**
      * 换源
      */
@@ -276,7 +243,7 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
             ReadManga.showLoading()
             ReadManga.durChapterIndex = index
             ReadManga.durChapterPos = durChapterPos
-            ReadManga.saveRead()
+            ReadManga.saveRead(positionChanged = true)
             ReadManga.loadContent()
         }
     }

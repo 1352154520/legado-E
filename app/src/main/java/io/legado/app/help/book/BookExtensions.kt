@@ -396,7 +396,7 @@ fun tryParesExportFileName(jsStr: String): Boolean {
 
 private val cbzChapterPageSuffix = Regex(""" · 共\d+页（全书\d+\s*[-–]\s*\d+\s*页）$""")
 private val cbzRangeTotalSuffix = Regex("""^(第 \d+–\d+ 页) / 共 \d+ 页$""")
-private val cbzIntroPageCount = Regex("""^共 \d+ 页（含封面）。(?=按漫画原书签目录读取。|按每段最多 \d+ 页读取。)""")
+private val cbzIntroHeader = Regex("""^(共 \d+ 页（含封面）。)(?:按漫画原书签目录读取。|按每段最多 \d+ 页读取。)?""")
 
 fun Book.cbzChapterDisplayTitle(title: String?): String? {
     if (!isCbz || AppConfig.showCbzTocPageCounts) return title
@@ -405,6 +405,10 @@ fun Book.cbzChapterDisplayTitle(title: String?): String? {
 
 fun Book.cbzDisplayIntro(): String? {
     val text = getDisplayIntro()
-    if (!isCbz || AppConfig.showCbzTocPageCounts || !customIntro.isNullOrEmpty()) return text
-    return text?.replace(cbzIntroPageCount, "")
+    if (!isCbz || !customIntro.isNullOrEmpty() || text == null) return text
+    val header = cbzIntroHeader.find(text) ?: return text
+    val summary = text.substring(header.range.last + 1).trimStart()
+    if (!AppConfig.showCbzTocPageCounts) return summary
+    val pages = header.groupValues[1]
+    return if (summary.isEmpty()) pages else "$pages\n\n$summary"
 }

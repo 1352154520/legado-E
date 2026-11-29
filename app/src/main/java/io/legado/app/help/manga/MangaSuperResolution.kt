@@ -25,7 +25,7 @@ object MangaSuperResolution {
         get() = visibleRequests.get() > 0
     private var model: SuperResolutionModel? = null
     private const val CACHE_LIMIT = 128L * 1024 * 1024
-    private const val MODEL_SHA256 = "fd452a9cfe307954859d12661e40ff6cfe262794cc82f50e1706bb6de2416dc4"
+    private const val MODEL_SHA256 = "f7df5d44956717035549c24654bb1ab18abe2586037e760ffdbc5a335fa7bfe7"
     private val cacheDirectory get() = File(appCtx.cacheDir, "manga-super-resolution")
 
     fun enhance(
@@ -37,9 +37,14 @@ object MangaSuperResolution {
         if (MangaSvgDecoder.isSvg(source) ||
             SuperResolutionTiles.outputScale(source.width, source.height, Long.MAX_VALUE) == null
         ) return source
-        val hybrid = MtkMangaUpscaler.supported && ReadManga.book?.readConfig?.mangaNpuHybrid == true
+        val displayWidth = appCtx.resources.displayMetrics.widthPixels
+        val eligible = when (ReadManga.book?.readConfig?.mangaEnhancementScope) {
+            0 -> source.width < displayWidth / 2
+            1 -> source.width < displayWidth
+            else -> true
+        }
+        if (!eligible) return source
         val prefetch = prefetchCancelled != null
-        if (hybrid && prefetch) return source
         val start = System.nanoTime()
         val cancelled = {
             (prefetch && System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(12)) ||
@@ -64,8 +69,11 @@ object MangaSuperResolution {
             val outputWidth = (source.width * scale).toInt()
             val outputHeight = (source.height * scale).toInt()
             checkInterrupted(cancelled)
-            val key = (if (hybrid) MtkMangaUpscaler.cacheVersion else "") + sourceKey(source, scale, cancelled)
-            val cached = File(cacheDirectory, "$key.png")
+            val (key, opaque) = sourceKey(source, scale, cancelled)
+            val fastCache = opaque && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            val legacy = File(cacheDirectory, "$key.png")
+            val destination = if (fastCache) File(cacheDirectory, "$key.webp") else legacy
+            val cached = if (destination.isFile) destination else legacy
             if (cached.isFile) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(cached.path, bounds)
@@ -79,11 +87,7 @@ object MangaSuperResolution {
             }
             val output = Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
             try {
-                if (hybrid) {
-                    MtkMangaUpscaler.render(source, output) { checkInterrupted(cancelled) }
-                } else {
-                    renderOnnx(source, output, scale, cancelled)
-                }
+                renderOnnx(source, output, scale, cancelled)
                 checkInterrupted(cancelled)
             } catch (failure: Throwable) {
                 output.recycle()
@@ -91,8 +95,13 @@ object MangaSuperResolution {
             }
             // Cache failures must not discard a successfully enhanced page.
             runCatching {
-                CompletedFile.write(cached) {
-                    if (!output.compress(Bitmap.CompressFormat.PNG, 100, it)) throw IOException("Cannot encode AI image")
+                CompletedFile.write(destination) { stream ->
+                    val encoded = if (fastCache && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        output.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 0, stream)
+                    } else {
+                        output.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                    }
+                    if (!encoded) throw IOException("Cannot encode AI image")
                 }
                 trimCache()
             }.onFailure { AppLog.put("AI 超分缓存失败", it) }
@@ -133,41 +142,60 @@ object MangaSuperResolution {
         val enhanced = IntArray(modelOutputSize * modelOutputSize)
         for (tile in SuperResolutionTiles.tiles(source.width, source.height)) {
             checkInterrupted(cancelled)
-            SuperResolutionTiles.pixels(tile, source.width, source.height, pixels, row) { x, y, count, dest ->
-                source.getPixels(dest, 0, count, x, y, count, 1)
+            val left = tile.x - SuperResolutionTiles.BORDER
+            val top = tile.y - SuperResolutionTiles.BORDER
+            if (left >= 0 && top >= 0 && left + inputSize <= source.width && top + inputSize <= source.height) {
+                source.getPixels(pixels, 0, inputSize, left, top, inputSize, inputSize)
+            } else {
+                SuperResolutionTiles.pixels(tile, source.width, source.height, pixels, row) { x, y, count, dest ->
+                    source.getPixels(dest, 0, count, x, y, count, 1)
+                }
             }
             network.predict(SuperResolutionTiles.rgb(pixels, rgb), prediction)
             SuperResolutionTiles.render(tile, pixels, prediction, scale, enhanced)
             val tileWidth = (tile.width * scale).toInt()
             val tileHeight = (tile.height * scale).toInt()
-            output.setPixels(enhanced, 0, tileWidth, (tile.x * scale).toInt(), (tile.y * scale).toInt(),
+            val leftOut = (tile.x * scale).toInt()
+            val topOut = (tile.y * scale).toInt()
+            output.setPixels(enhanced, 0, tileWidth, leftOut, topOut,
                 tileWidth, tileHeight)
         }
     }
 
     private fun loadModel(): SuperResolutionModel {
-        val bytes = appCtx.assets.open("super_resolution/realesr-animevideov3-x2.onnx").use { it.readBytes() }
+        val bytes = appCtx.assets.open("super_resolution/acnet-f8b8-hdn-x2.onnx").use { it.readBytes() }
         check(hex(MessageDigest.getInstance("SHA-256").digest(bytes)) == MODEL_SHA256) { "AI model checksum mismatch" }
-        // This device was benchmarked with the bundled model and Android runtime.
-        val preferNnapi = Build.DEVICE == "dali" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-        return SuperResolutionModel(bytes, preferNnapi)
+        return SuperResolutionModel(bytes)
     }
 
     /** Content-derived keys also invalidate cached results when an image at the same URL changes. */
-    private fun sourceKey(source: Bitmap, scale: Float, cancelled: () -> Boolean): String {
+    private fun sourceKey(source: Bitmap, scale: Float, cancelled: () -> Boolean): Pair<String, Boolean> {
         val hash = MessageDigest.getInstance("SHA-256")
         hash.update(SuperResolutionTiles.MODEL_VERSION.toByteArray(Charsets.UTF_8))
         hash.update(ByteBuffer.allocate(12).putInt(source.width).putInt(source.height).putFloat(scale).array())
-        val pixels = IntArray(source.width)
-        val row = ByteBuffer.allocate(source.width * 4)
-        for (y in 0 until source.height) {
+        val rows = minOf(16, source.height)
+        val pixels = IntArray(source.width * rows)
+        val bytes = ByteBuffer.allocate(pixels.size * 4)
+        val ints = bytes.asIntBuffer()
+        var opaque = true
+        for (y in 0 until source.height step rows) {
             checkInterrupted(cancelled)
-            source.getPixels(pixels, 0, source.width, 0, y, source.width, 1)
-            row.clear()
-            for (pixel in pixels) row.putInt(pixel)
-            hash.update(row.array())
+            val count = minOf(rows, source.height - y)
+            source.getPixels(pixels, 0, source.width, 0, y, source.width, count)
+            val length = count * source.width
+            if (opaque && source.hasAlpha()) {
+                for (i in 0 until length) {
+                    if (pixels[i] ushr 24 != 255) {
+                        opaque = false
+                        break
+                    }
+                }
+            }
+            ints.rewind()
+            ints.put(pixels, 0, length)
+            hash.update(bytes.array(), 0, length * 4)
         }
-        return hex(hash.digest())
+        return hex(hash.digest()) to opaque
     }
 
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -178,7 +206,7 @@ object MangaSuperResolution {
     }
 
     private fun trimCache() {
-        val files = cacheDirectory.listFiles()?.filter { it.name.endsWith(".png") }.orEmpty()
+        val files = cacheDirectory.listFiles()?.filter { it.name.endsWith(".png") || it.name.endsWith(".webp") }.orEmpty()
         var bytes = files.sumOf { it.length() }
         for (file in files.sortedBy { it.lastModified() }) {
             if (bytes <= CACHE_LIMIT) break

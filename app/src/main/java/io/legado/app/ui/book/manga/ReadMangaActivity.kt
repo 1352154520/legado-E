@@ -13,7 +13,6 @@ import android.view.MenuItem
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import androidx.activity.viewModels
-import androidx.appcompat.app.AlertDialog
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
@@ -29,12 +28,18 @@ import com.bumptech.glide.util.FixedPreloadSizeProvider
 import io.legado.app.BuildConfig
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
+import android.text.format.DateUtils
+import androidx.core.text.bold
+import androidx.core.text.buildSpannedString
+import androidx.core.text.scale
+import androidx.appcompat.app.AlertDialog
+import io.legado.app.data.entities.BookProgress
+import io.legado.app.help.book.cbzChapterDisplayTitle
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
 import io.legado.app.databinding.ActivityMangaBinding
 import io.legado.app.databinding.ViewLoadMoreBinding
@@ -123,14 +128,17 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         NetworkChangedListener(this)
     }
 
+    private var progressDialog: AlertDialog? = null
+    private var offeredProgress: Pair<String, BookProgress>? = null
     private var justInitData: Boolean = false
     private var reportedPage: MangaPage? = null
     private var enhancementWindow: EnhancementWindow? = null
     private var enhancementJob: Job? = null
+    private var activePrefetchUrl: String? = null
+    private val attemptedPrefetch = mutableSetOf<String>()
     private var readerResumed = false
 
     private data class EnhancementWindow(val bookUrl: String, val origin: String, val images: List<String>)
-    private var syncDialog: AlertDialog? = null
     private val mScrollTimer by lazy {
         ScrollTimer(this, binding.recyclerView, lifecycleScope).apply {
             setSpeed(AppConfig.mangaAutoPageSpeed)
@@ -248,10 +256,13 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
             setRecyclerViewPreloader(AppConfig.mangaPreDownloadNum)
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    mAdapter.scrolling = newState != RecyclerView.SCROLL_STATE_IDLE
                     if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                        for (i in 0 until recyclerView.childCount) {
+                            val holder = recyclerView.getChildViewHolder(recyclerView.getChildAt(i))
+                            (holder as? io.legado.app.ui.book.manga.recyclerview.MangaVH<*>)?.resumeDeferredEnhancement()
+                        }
                         schedulePageEnhancement()
-                    } else {
-                        stopPageEnhancement()
                     }
                 }
             })
@@ -281,8 +292,8 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
 
     override fun onPostCreate(savedInstanceState: Bundle?) {
         super.onPostCreate(savedInstanceState)
-        viewModel.initData(intent)
         justInitData = true
+        viewModel.initData(intent) { justInitData = false }
     }
 
     override fun upContent() {
@@ -364,7 +375,6 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
 
     private fun schedulePageEnhancement() {
         if (!readerResumed || loadingViewVisible || !ReadManga.superResolutionEnabled ||
-            binding.recyclerView.scrollState != RecyclerView.SCROLL_STATE_IDLE ||
             Build.VERSION.SDK_INT < Build.VERSION_CODES.N
         ) return
         val page = reportedPage ?: return
@@ -373,24 +383,34 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         val position = pages.indexOf(page)
         if (position < 0) return
         val images = pages.asSequence().drop(position + 1).filterIsInstance<MangaPage>()
-            .take(3).map { it.mImageUrl }.distinct().toList()
+            .take(5).map { it.mImageUrl }.distinct().toList()
         val window = EnhancementWindow(book.bookUrl, book.origin, images)
         if (enhancementWindow == window) return
-        stopPageEnhancement()
+        val previous = enhancementWindow
+        val sameBook = previous?.bookUrl == window.bookUrl && previous.origin == window.origin
+        if (!sameBook) stopPageEnhancement()
         enhancementWindow = window
+        attemptedPrefetch.retainAll(images.toSet())
+        // Keep useful work when the reader advances one page. Cancel on a distant seek.
+        val active = activePrefetchUrl
+        if (enhancementJob?.isActive == true &&
+            (active == null || active == page.mImageUrl || active in images)) return
+        enhancementJob?.cancel()
+        activePrefetchUrl = null
         if (images.isEmpty()) return
         enhancementJob = lifecycleScope.launch {
-            // Give a quick scroll or seek time to settle before starting model work.
-            delay(350)
             val requests = Glide.with(this@ReadMangaActivity)
             val callbacks = Handler(Looper.getMainLooper())
-            for (url in window.images) {
-                while (MangaSuperResolution.hasVisibleRequests) delay(200)
+            while (isActive) {
+                while (MangaSuperResolution.hasVisibleRequests) delay(50)
+                val nextWindow = enhancementWindow ?: break
+                val url = nextWindow.images.firstOrNull { it !in attemptedPrefetch } ?: break
+                activePrefetchUrl = url
                 val runtime = Runtime.getRuntime()
                 val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
                 if (available < 96L * 1024 * 1024) break
                 val activeBook = ReadManga.book
-                if (activeBook?.bookUrl != window.bookUrl || activeBook.origin != window.origin ||
+                if (activeBook?.bookUrl != nextWindow.bookUrl || activeBook.origin != nextWindow.origin ||
                     !ReadManga.superResolutionEnabled
                 ) break
                 val target = object : CustomTarget<Drawable>() {
@@ -414,7 +434,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                                 // Glide requires clear() to run outside its target callback.
                                 callbacks.post { if (continuation.isActive) continuation.resume(Unit) }
                             }
-                            BookCover.loadManga(this@ReadMangaActivity, url, sourceOrigin = window.origin,
+                            BookCover.loadManga(this@ReadMangaActivity, url, sourceOrigin = nextWindow.origin,
                                 prefetchCancelled = cancelled).into(target)
                         }
                     }
@@ -426,6 +446,8 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                     target.done = null
                     requests.clear(target)
                 }
+                if (url in enhancementWindow?.images.orEmpty()) attemptedPrefetch.add(url)
+                activePrefetchUrl = null
             }
         }
     }
@@ -433,6 +455,8 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     private fun stopPageEnhancement() {
         enhancementJob?.cancel()
         enhancementJob = null
+        activePrefetchUrl = null
+        attemptedPrefetch.clear()
         enhancementWindow = null
     }
 
@@ -499,13 +523,15 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         super.onResume()
         readerResumed = true
         schedulePageEnhancement()
-        networkChangedListener.register()
         networkChangedListener.onNetworkChanged = {
-            // 当网络是可用状态且无需初始化时同步进度（初始化中已有同步进度逻辑）
-            if (AppConfig.syncBookProgressPlus && NetworkUtils.isAvailable() && !justInitData && ReadManga.inBookshelf) {
-                ReadManga.syncProgress({ progress -> sureNewProgress(progress) })
+            runOnUiThread {
+                if (readerResumed && AppConfig.syncBookProgressPlus && NetworkUtils.isAvailable() &&
+                    !justInitData && ReadManga.inBookshelf && ReadManga.mCallback === this) {
+                    ReadManga.syncProgress()
+                }
             }
         }
+        networkChangedListener.register()
         if (enableAutoScrollPage) {
             mScrollTimer.isEnabledPage = true
         }
@@ -546,6 +572,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     }
 
     override fun onDestroy() {
+        progressDialog?.dismiss()
         ReadManga.unregister(this)
         mRecyclerViewPreloader?.let { binding.recyclerView.removeOnScrollListener(it) }
         binding.recyclerView.adapter = null
@@ -558,15 +585,33 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         Glide.get(this).clearMemory()
     }
 
-    override fun sureNewProgress(progress: BookProgress) {
-        syncDialog?.dismiss()
-        syncDialog = alert(R.string.get_book_progress) {
-            setMessage(R.string.cloud_progress_exceeds_current)
-            okButton {
-                ReadManga.setProgress(progress)
-            }
-            noButton()
+    override fun confirmProgress(current: BookProgress, remote: BookProgress, jump: () -> Unit) {
+        val book = ReadManga.book ?: return
+        if (isFinishing || isDestroyed || !readerResumed) return
+        val offer = book.bookUrl to remote
+        if (offeredProgress == offer) return
+        offeredProgress = offer
+        progressDialog?.dismiss()
+        fun label(progress: BookProgress): String {
+            val title = book.cbzChapterDisplayTitle(progress.durChapterTitle)?.takeIf { it.isNotBlank() }
+                ?: getString(R.string.sync_chapter_number, progress.durChapterIndex + 1)
+            return getString(R.string.sync_chapter_page, title, progress.durChapterPos + 1)
         }
+        val watchedTime = DateUtils.formatDateTime(this, remote.durChapterTime,
+            DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
+        val message = buildSpannedString {
+            append(getString(R.string.sync_manga_last_watched, watchedTime))
+            append("\n")
+            bold { scale(1.12f) { append(label(remote)) } }
+            append("\n\n")
+            append(getString(R.string.sync_manga_current, label(current)))
+        }
+        progressDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.sync_manga_resume_title)
+            .setMessage(message)
+            .setNegativeButton(R.string.sync_manga_stay, null)
+            .setPositiveButton(R.string.sync_manga_jump) { _, _ -> jump() }
+            .show()
     }
 
     override fun showLoading() {
@@ -634,26 +679,24 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         when (item.itemId) {
             R.id.menu_manga_super_resolution -> {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return true
-                if (ReadManga.superResolutionEnabled) {
-                    applySuperResolution(false, item)
-                } else {
-                    if (io.legado.app.help.manga.MtkMangaUpscaler.supported) {
-                        androidx.appcompat.app.AlertDialog.Builder(this)
-                            .setTitle(R.string.manga_super_resolution)
-                            .setItems(arrayOf("标准 2×", "天玑 NPU + CPU 2×（实验）")) { _, which ->
-                                ReadManga.book?.config?.mangaNpuHybrid = which == 1
-                                applySuperResolution(true, item)
-                            }.show()
-                        return true
-                    }
-                    alert(R.string.manga_super_resolution) {
-                        setMessage(R.string.manga_super_resolution_description)
-                        okButton {
-                            applySuperResolution(true, item)
+                applySuperResolution(!ReadManga.superResolutionEnabled, item)
+            }
+
+            R.id.menu_manga_enhancement_scope -> {
+                val scope = ReadManga.book?.readConfig?.mangaEnhancementScope ?: 2
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.manga_enhancement_scope)
+                    .setSingleChoiceItems(R.array.manga_enhancement_scopes, scope) { dialog, which ->
+                        dialog.dismiss()
+                        if (which != scope) {
+                            ReadManga.updatePageSettings { mangaEnhancementScope = which }
+                            if (ReadManga.superResolutionEnabled) {
+                                stopPageEnhancement()
+                                mAdapter.refreshSuperResolution()
+                                schedulePageEnhancement()
+                            }
                         }
-                        noButton()
-                    }
-                }
+                    }.show()
             }
 
             R.id.menu_change_source -> openChangeSource()
@@ -879,6 +922,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
             isChecked = isEnabled && ReadManga.superResolutionEnabled
             if (!isEnabled) setTitle(R.string.manga_super_resolution_unsupported)
         }
+        menu.findItem(R.id.menu_manga_enhancement_scope).isEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
         menu.findItem(R.id.menu_pre_manga_number).title =
             getString(R.string.pre_download_m, AppConfig.mangaPreDownloadNum)
         menu.findItem(R.id.menu_disable_manga_scale).isChecked = ReadManga.disableMangaScale

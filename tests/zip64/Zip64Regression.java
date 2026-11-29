@@ -182,6 +182,21 @@ public class Zip64Regression {
             ComicInfo info = ComicInfo.read(new ByteArrayInputStream(metadata.getBytes("UTF-8")), 52);
             check(info.title.equals("Sample") && info.bookmarks.size() == 3, "ComicInfo ignores invalid page indexes");
             check(info.bookmarks.higherKey(1) - 1 == 26, "ComicInfo chapter page count");
+
+            // A complete series can list tens of thousands of images before its final bookmark.
+            StringBuilder omnibus = new StringBuilder("<ComicInfo><Pages>");
+            for (int i = 0; i < 70528; i++) {
+                omnibus.append("<Page Image=\"").append(i)
+                        .append("\" ImageSize=\"124567\" ImageWidth=\"800\" ImageHeight=\"1200\"");
+                if (i == 1 || i == 70400) omnibus.append(" Bookmark=\"Chapter ").append(i).append("\"");
+                omnibus.append("/>");
+            }
+            omnibus.append("</Pages></ComicInfo>");
+            byte[] omnibusBytes = omnibus.toString().getBytes("UTF-8");
+            check(omnibusBytes.length > 2 * 1024 * 1024, "large ComicInfo regression fixture");
+            ComicInfo full = ComicInfo.read(new ByteArrayInputStream(omnibusBytes), 70528);
+            check(full.bookmarks.size() == 2 && "Chapter 70400".equals(full.bookmarks.get(70400)),
+                    "large ComicInfo retains bookmarks near the end");
             // Corrupt files must fail without scanning gigabytes or exposing partial indexes.
             Path corrupt = dir.resolve("corrupt.cbz"); Files.write(corrupt, new byte[100]);
             zip = new AndroidZipFile(corrupt.toFile());

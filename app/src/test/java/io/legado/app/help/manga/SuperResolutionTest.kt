@@ -172,5 +172,5 @@ class SuperResolutionTest {
     }
 
     private fun modelBytes(): ByteArray = File(System.getProperty("sr.model")
-        ?: "src/main/assets/super_resolution/realesr-animevideov3-x2.onnx").readBytes()
+        ?: "src/main/assets/super_resolution/acnet-f8b8-hdn-x2.onnx").readBytes()
 }

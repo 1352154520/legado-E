@@ -145,12 +145,14 @@ object BookCover {
         listener: RequestListener<Drawable>? = null,
         prefetchCancelled: (() -> Boolean)? = null,
         onEnhancementPending: ((Boolean) -> Unit)? = null,
+        deferEnhancement: Boolean = false,
+        originalAlreadyVisible: Boolean = false,
         visibleCancelled: (() -> Boolean)? = null,
     ): RequestBuilder<Drawable> {
         val embeddedImage = path?.startsWith("data:", ignoreCase = true) == true
         val vectorImage = path?.substringBefore('?')?.substringBefore(",{")?.endsWith(".svg", ignoreCase = true) == true
         val embeddedSvg = embeddedImage && path?.startsWith("data:image/svg", ignoreCase = true) == true
-        val superResolution = !embeddedSvg && !vectorImage &&
+        val superResolution = !deferEnhancement && !embeddedSvg && !vectorImage &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && ReadManga.superResolutionEnabled
         val imagePath = if (embeddedImage) path else cachedMangaPath(path, sourceOrigin)
         val original = ImageLoader.load(context, imagePath)
@@ -201,7 +203,7 @@ object BookCover {
             original.addListener(pairedListener)
             enhanced.addListener(pairedListener)
         }
-        return enhanced.thumbnail(original.priority(Priority.HIGH))
+        return if (originalAlreadyVisible) enhanced else enhanced.thumbnail(original.priority(Priority.HIGH))
     }
 
     fun preloadManga(

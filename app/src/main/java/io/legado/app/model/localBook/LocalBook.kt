@@ -118,7 +118,22 @@ object LocalBook {
     }
 
     @Throws(TocEmptyException::class)
-    fun getChapterList(book: Book): ArrayList<BookChapter> {
+    fun getChapterList(book: Book): ArrayList<BookChapter> = getChapterList(book, false)
+
+    fun needsCbzTocRefresh(book: Book): Boolean = book.isCbz && ComicFile.needsTocRefresh(book)
+
+    fun replaceChapterList(book: Book): ArrayList<BookChapter> {
+        lateinit var chapters: ArrayList<BookChapter>
+        appDb.runInTransaction {
+            chapters = getChapterList(book, book.isCbz)
+            appDb.bookChapterDao.delByBook(book.bookUrl)
+            appDb.bookChapterDao.insert(*chapters.toTypedArray())
+            appDb.bookDao.update(book)
+        }
+        return chapters
+    }
+
+    private fun getChapterList(book: Book, updateCbzToc: Boolean): ArrayList<BookChapter> {
         val chapters = when {
             book.isCbz -> ComicFile.getChapterList(book)
             book.isEpub -> {
@@ -145,12 +160,14 @@ object LocalBook {
             throw TocEmptyException(appCtx.getString(R.string.chapter_list_empty))
         }
         val list = ArrayList(LinkedHashSet(chapters))
+        if (updateCbzToc && book.getReverseToc()) list.reverse()
         list.forEachIndexed { index, bookChapter ->
             bookChapter.index = index
             if (bookChapter.title.isEmpty()) {
                 bookChapter.title = "无标题章节"
             }
         }
+        if (updateCbzToc) ComicFile.updateTocProgress(book, list)
         val replaceRules = ContentProcessor.get(book).getTitleReplaceRules()
         val replaceBook = book.toReplaceBook()
         book.durChapterTitle = list.getOrElse(book.durChapterIndex) { list.last() }
@@ -269,7 +286,8 @@ object LocalBook {
             // 触发 isLocalModified
             book.latestChapterTime = 0
             //已有书籍说明是更新,删除原有目录
-            appDb.bookChapterDao.delByBook(bookUrl)
+            // Keep CBZ ranges until the new directory can map the saved image position.
+            if (!book.isCbz) appDb.bookChapterDao.delByBook(bookUrl)
             // Persist refreshed metadata and comic type for books imported by older builds.
             appDb.bookDao.update(book)
         }

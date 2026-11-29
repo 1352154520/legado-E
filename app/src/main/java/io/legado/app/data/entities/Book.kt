@@ -451,6 +451,7 @@ data class Book(
 
     @Parcelize
     data class ReadConfig(
+        var cbzTocVersion: Int? = null,
         var reverseToc: Boolean = false,
         var pageAnim: Int? = null,
         var reSegment: Boolean = false,
@@ -468,7 +469,7 @@ data class Book(
         var playMode: Int = 0,           //音频播放模式
         var playSpeed: Float = 1.0f,     //音频播放速度
         var changeSourceGroup: String = "", // 本书的换源分组，不影响普通搜索
-        var mangaNpuHybrid: Boolean = false,
+        var mangaEnhancementScope: Int? = null,
         var mangaSuperResolution: Boolean = false, // 本书的漫画 AI 超分开关
         var changeSourceGroupSelected: Boolean = false, // 区分默认值与手动选择的全部分组
         var doublePageMode: String? = null,

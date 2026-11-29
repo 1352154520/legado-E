@@ -2,14 +2,15 @@ package io.legado.app.help.manga
 
 import kotlin.math.roundToInt
 
-/** Fixed-size Real-ESRGAN input, with context cropped away at tile boundaries. */
+/** Fixed-size ACNet input, with context cropped away at tile boundaries. */
 object SuperResolutionTiles {
     const val INPUT = 160
     const val SCALE = 2
-    const val BORDER = 20
+    // Ten 3x3 convolutions require ten pixels of context. Keep the core aligned to four.
+    const val BORDER = 12
     const val CORE = INPUT - BORDER * 2
     const val OUTPUT = INPUT * SCALE
-    const val MODEL_VERSION = "realesr-animevideov3-x2-v1"
+    const val MODEL_VERSION = "acnet-f8b8-hdn-x2-v1"
     const val MAX_OUTPUT_PIXELS = 16_777_216L
     const val MAX_OUTPUT_EDGE = 8192
 

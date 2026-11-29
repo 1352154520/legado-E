@@ -605,7 +605,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
             R.id.menu_get_progress -> ReadBook.book?.let {
                 viewModel.syncBookProgress(it) { progress ->
-                    sureSyncProgress(progress)
+                    confirmCloudProgress(progress, R.string.current_progress_exceeds_cloud)
                 }
             }
 
@@ -1568,16 +1568,6 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    private fun sureSyncProgress(progress: BookProgress) {
-        alert(R.string.get_book_progress) {
-            setMessage(R.string.current_progress_exceeds_cloud)
-            okButton {
-                ReadBook.setProgress(progress)
-            }
-            noButton()
-        }
-    }
-
     /* 进度条跳转到指定章节 */
     override fun skipToChapter(index: Int) {
         ReadBook.saveCurrentBookProgress() //退出章节跳转恢复此时进度
@@ -1678,9 +1668,17 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun sureNewProgress(progress: BookProgress) {
+        confirmCloudProgress(progress, R.string.cloud_progress_exceeds_current)
+    }
+
+    private fun confirmCloudProgress(progress: BookProgress, message: Int) {
         syncDialog?.dismiss()
+        if (!AppConfig.confirmProgressJump) {
+            ReadBook.setProgress(progress)
+            return
+        }
         syncDialog = alert(R.string.get_book_progress) {
-            setMessage(R.string.cloud_progress_exceeds_current)
+            setMessage(message)
             okButton {
                 ReadBook.setProgress(progress)
             }

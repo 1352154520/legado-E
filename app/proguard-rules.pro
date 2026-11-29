@@ -174,7 +174,7 @@ cn.hutool.core.util.**{*;}
     public <init>(android.content.Context, android.util.AttributeSet, int);
 }
 
--keep class com.sun.jna.** { *; }
+
 -dontwarn java.awt.**
 -dontwarn javax.swing.**
 -dontwarn java.lang.ref.Cleaner*

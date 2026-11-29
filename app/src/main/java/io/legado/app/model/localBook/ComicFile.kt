@@ -16,6 +16,7 @@ import java.io.InputStream
 /** CBZ: retain only the directory in memory; images are streamed on demand. */
 object ComicFile : BaseLocalBookParse {
     private const val PAGES_PER_CHAPTER = 10
+    private const val TOC_VERSION = 2
     private val imageExtension = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif")
     // Reading and bookshelf-cover loading may alternate between two large archives.
     private val sessions = java.util.LinkedHashMap<String, Session>(2, 0.75f, true)
@@ -99,42 +100,44 @@ object ComicFile : BaseLocalBookParse {
         // Reimport must invalidate the previous directory even if the URI is unchanged.
         sessions.remove(book.bookUrl)?.retire()
         val source = session(book)
-        // Preserve the approximate global page when upgrading the old 10-page directory
-        // to ComicInfo bookmarks; chapter indexes alone no longer identify the same page.
-        if (source.info.bookmarks.isNotEmpty()) {
-            val oldChapter = appDb.bookChapterDao.getChapter(book.bookUrl, book.durChapterIndex)
-            val start = oldChapter?.url?.removePrefix("cbz_")?.toIntOrNull()
-            if (start != null && start in source.pages.indices) {
-                val oldEnd = oldChapter?.end?.coerceIn(start.toLong() + 1, source.pages.size.toLong())
-                    ?: minOf(start.toLong() + PAGES_PER_CHAPTER, source.pages.size.toLong())
-                val page = (start.toLong() + book.durChapterPos.coerceAtLeast(0))
-                    .coerceAtMost(oldEnd - 1).toInt()
-                val bookmarks = source.info.bookmarks.keys.toList()
-                val firstBookmark = bookmarks.first()
-                val bookmarkIndex = bookmarks.indexOfLast { it <= page }
-                if (bookmarkIndex < 0) {
-                    book.durChapterIndex = page / PAGES_PER_CHAPTER
-                    book.durChapterPos = page % PAGES_PER_CHAPTER
-                } else {
-                    val leadingChapters = (firstBookmark + PAGES_PER_CHAPTER - 1) / PAGES_PER_CHAPTER
-                    book.durChapterIndex = leadingChapters + bookmarkIndex
-                    book.durChapterPos = page - bookmarks[bookmarkIndex]
-                }
-            }
-        }
         book.type = (book.type and BookType.text.inv()) or BookType.image
         if (source.info.title.isNotBlank()) book.name = source.info.title
         if (source.info.writer.isNotBlank()) book.author = source.info.writer
-        book.intro = buildString {
-            append("共 ${source.pages.size} 页（含封面）。")
-            if (source.info.bookmarks.isNotEmpty()) append("按漫画原书签目录读取。")
-            else append("按每段最多 $PAGES_PER_CHAPTER 页读取。")
-            if (source.info.summary.isNotBlank()) append("\n\n").append(source.info.summary)
-        }
+        updateIntro(book, source)
         val cover = FileUtils.createFileIfNotExist(LocalBook.getCoverPath(book))
         source.image(0)?.use { input -> cover.outputStream().use { input.copyTo(it) } }
         book.coverUrl = cover.absolutePath
     }
+
+    internal fun needsTocRefresh(book: Book): Boolean = book.readConfig?.cbzTocVersion != TOC_VERSION
+
+    internal fun updateTocProgress(book: Book, chapters: List<BookChapter>) {
+        synchronized(this) { updateIntro(book, session(book)) }
+        // Chapter indexes change when a page range is replaced by the original chapter.
+        val old = appDb.bookChapterDao.getChapter(book.bookUrl, book.durChapterIndex)
+        val oldStart = old?.url?.removePrefix("cbz_")?.toLongOrNull()
+        if (old != null && oldStart != null) {
+            val lastPage = chapters.maxOf { requireNotNull(it.end) } - 1
+            val oldLastPage = ((old.end ?: (oldStart + PAGES_PER_CHAPTER)) - 1)
+                .coerceIn(oldStart, maxOf(oldStart, lastPage))
+            val page = (oldStart + book.durChapterPos.coerceAtLeast(0))
+                .coerceAtMost(minOf(oldLastPage, lastPage))
+            chapters.firstOrNull { page < requireNotNull(it.end) && page >= pageStart(it) }?.let {
+                book.durChapterIndex = it.index
+                book.durChapterPos = (page - pageStart(it)).toInt()
+            }
+        }
+        book.config.cbzTocVersion = TOC_VERSION
+    }
+
+    private fun updateIntro(book: Book, source: Session) {
+        book.intro = buildString {
+            append("共 ${source.pages.size} 页（含封面）。")
+            if (source.info.summary.isNotBlank()) append("\n\n").append(source.info.summary)
+        }
+    }
+
+    private fun pageStart(chapter: BookChapter): Long = chapter.url.removePrefix("cbz_").toLong()
 
     @Synchronized
     override fun getChapterList(book: Book): ArrayList<BookChapter> {

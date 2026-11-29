@@ -429,6 +429,7 @@ open class WebDav(
     private fun checkResult(response: Response) {
         if (!response.isSuccessful) {
             val body = response.body.string()
+            if (response.code == 404) throw ObjectNotFoundException("$path: HTTP 404")
             if (response.code == 401) {
                 val headers = response.headers("WWW-Authenticate")
                 val supportBasicAuth = headers.any {

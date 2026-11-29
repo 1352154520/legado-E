@@ -1,0 +1,11 @@
+<resources>
+    <string name="sync_chapter_number">Chapter %1$d</string>
+    <string name="sync_chapter_page">%1$s · Page %2$d</string>
+    <string name="sync_manga_stay">Stay here</string>
+    <string name="sync_manga_resume_title">Jump to cloud progress?</string>
+    <string name="sync_manga_last_watched">Cloud progress · %1$s</string>
+    <string name="sync_manga_current">On this device: %1$s</string>
+    <string name="sync_manga_jump">Jump there</string>
+    <string name="confirm_manga_progress_jump">Ask before jumping to synced progress</string>
+    <string name="confirm_manga_progress_jump_summary">Turn off to apply synced novel and manga positions without confirmation.</string>
+</resources>

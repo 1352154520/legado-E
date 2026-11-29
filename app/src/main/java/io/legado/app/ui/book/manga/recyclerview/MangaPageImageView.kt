@@ -105,10 +105,10 @@ class MangaPageImageView(context: Context, attrs: AttributeSet?) :
         if (imageBounds.width() < statusWidth + 2 * inset ||
             imageBounds.height() < badgeHeight + 2 * inset
         ) return
-        val right = imageBounds.right - inset
-        val bottom = imageBounds.bottom - inset
-        val left = right - statusWidth
-        val top = bottom - badgeHeight
+        val left = imageBounds.left + inset
+        val top = imageBounds.top + inset
+        val right = left + statusWidth
+        val bottom = top + badgeHeight
         val corner = 4f * density
         canvas.drawRoundRect(left, top, right, bottom, corner, corner, badgePaint)
         if (showBadge) {

@@ -1,11 +1,4 @@
-Real-ESRGAN AnimeVideo-v3 2x pretrained model by Xintao Wang et al., BSD-3-Clause.
-https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0
-Converted from the upstream ncnn x2 model to ONNX with fixed NCHW input tiles.
-Model: realesr-animevideov3-x2.onnx.
-SHA-256: fd452a9cfe307954859d12661e40ff6cfe262794cc82f50e1706bb6de2416dc4
-See LICENSE.realesrgan.txt.
-
-Inference uses Microsoft ONNX Runtime Android 1.22.0, MIT License:
-https://github.com/microsoft/onnxruntime/tree/v1.22.0
-Model input is normalized RGB, 1x3x160x160. Output is 1x3x320x320.
-The reader uses predicted luminance and preserves source chroma and alpha.
+ACNet-F8B8-HDN from Anime4KCPP, commit fe187e020c8e57c6885511344a8705c292a92612.
+https://github.com/TianZerL/Anime4KCPP
+Converted for CPU inference using tests/super-resolution/export-acnet.py.
+See LICENSE.anime4kcpp.txt and LICENSE.onnxruntime.txt.

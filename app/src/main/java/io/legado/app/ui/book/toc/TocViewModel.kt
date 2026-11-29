@@ -30,6 +30,13 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
         this.bookUrl = bookUrl
         execute {
             appDb.bookDao.getBook(bookUrl)?.let {
+                if (LocalBook.needsCbzTocRefresh(it)) {
+                    try {
+                        LocalBook.replaceChapterList(it)
+                    } catch (error: Exception) {
+                        AppLog.put("刷新 CBZ 目录失败", error)
+                    }
+                }
                 bookData.postValue(it)
             }
         }
@@ -37,14 +44,9 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
 
     fun upBookTocRule(book: Book, complete: (Throwable?) -> Unit) {
         execute {
-            appDb.bookDao.update(book)
-            LocalBook.getChapterList(book).let {
-                appDb.bookChapterDao.delByBook(book.bookUrl)
-                appDb.bookChapterDao.insert(*it.toTypedArray())
-                appDb.bookDao.update(book)
-                ReadBook.onChapterListUpdated(book)
-                bookData.postValue(book)
-            }
+            LocalBook.replaceChapterList(book)
+            ReadBook.onChapterListUpdated(book)
+            bookData.postValue(book)
         }.onSuccess {
             complete.invoke(null)
         }.onError {

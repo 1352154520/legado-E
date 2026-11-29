@@ -106,7 +106,6 @@ object ReadManga : CoroutineScope by MainScope() {
     val downloadScope = CoroutineScope(SupervisorJob() + IO)
     private val progressSyncScope = MainScope()
     private val progressSyncLock = Mutex()
-    private val progressOrder = compareBy(BookProgress::durChapterIndex, BookProgress::durChapterPos)
     val preDownloadSemaphore = Semaphore(2)
     var rateLimiter = ConcurrentRateLimiter(null)
     val mangaContents get() = buildMangaContent()
@@ -326,9 +325,10 @@ object ReadManga : CoroutineScope by MainScope() {
                 mCallback?.upContent()
             }
             loadContent(durChapterIndex + 1)
-            saveRead()
+            saveRead(positionChanged = true)
             AppLog.putDebug("moveToNextChapter-curPageChanged()")
-            curPageChanged()
+            upReadTime()
+            preDownload()
             return true
         } else {
             AppLog.putDebug("跳转下一章失败,没有下一章")
@@ -353,26 +353,27 @@ object ReadManga : CoroutineScope by MainScope() {
                 mCallback?.upContent()
             }
             loadContent(durChapterIndex - 1)
-            saveRead()
+            saveRead(positionChanged = true)
             return true
         }
         return false
     }
 
     fun curPageChanged() {
+        book?.durChapterTime = System.currentTimeMillis()
         upReadTime()
         preDownload()
     }
 
-    fun saveRead(pageChanged: Boolean = false, syncOnPause: Boolean = false) {
+    fun saveRead(pageChanged: Boolean = false, syncOnPause: Boolean = false, positionChanged: Boolean = false) {
         val book = book ?: return
         val chapterIndex = durChapterIndex
         val pageIndex = durChapterPos.coerceAtLeast(0)
-        val compareCloudProgress = AppConfig.syncBookProgressPlus
+        if (positionChanged) book.durChapterTime = System.currentTimeMillis()
+        val watchedAt = book.durChapterTime
         executor.execute {
             kotlin.runCatching {
                 book.lastCheckCount = 0
-                book.durChapterTime = System.currentTimeMillis()
                 val chapterChanged = book.durChapterIndex != chapterIndex
                 book.durChapterIndex = chapterIndex
                 book.durChapterPos = pageIndex
@@ -386,16 +387,22 @@ object ReadManga : CoroutineScope by MainScope() {
                     }
                 }
                 appDb.bookDao.saveMangaProgress(
-                    book.bookUrl, book.durChapterTime, chapterIndex, pageIndex, book.durChapterTitle
+                    book.bookUrl, watchedAt, chapterIndex, pageIndex, book.durChapterTitle
                 )
                 if (syncOnPause && AppConfig.syncBookProgress) {
-                    val savedProgress = BookProgress(book)
+                    val savedProgress = BookProgress(book).copy(durChapterTime = watchedAt)
                     val bookUrl = book.bookUrl
                     progressSyncScope.launch {
                         progressSyncLock.withLock {
                             withContext(IO) {
-                                val remote = if (compareCloudProgress) AppWebDav.getBookProgress(book) else null
-                                if (remote == null || progressOrder.compare(remote, savedProgress) < 0) {
+                                val remote = try {
+                                    AppWebDav.getBookProgress(book)
+                                } catch (e: Exception) {
+                                    currentCoroutineContext().ensureActive()
+                                    AppLog.put("读取云端漫画进度失败", e)
+                                    return@withContext
+                                }
+                                if (remote == null || savedProgress.isFurtherThan(remote)) {
                                     AppWebDav.uploadBookProgress(savedProgress) {
                                         appDb.bookDao.upSyncTime(bookUrl, System.currentTimeMillis())
                                     }
@@ -569,50 +576,47 @@ object ReadManga : CoroutineScope by MainScope() {
         }
     }
 
-    /**
-     * 同步阅读进度
-     * 如果当前进度快于服务器进度或者没有进度进行上传，如果慢与服务器进度则执行传入动作
-     */
-    fun syncProgress(
-        newProgressAction: ((progress: BookProgress) -> Unit)? = null,
-        uploadSuccessAction: (() -> Unit)? = null,
-        syncSuccessAction: (() -> Unit)? = null,
-    ) {
+    fun syncProgress() {
         if (!AppConfig.syncBookProgress) return
         val book = book ?: return
+        val local = BookProgress(book).copy(durChapterIndex = durChapterIndex, durChapterPos = durChapterPos)
+        fun stillCurrent() = ReadManga.book === book && mCallback != null &&
+            durChapterIndex == local.durChapterIndex && durChapterPos == local.durChapterPos &&
+            book.durChapterTime == local.durChapterTime
         Coroutine.async(progressSyncScope) {
-            progressSyncLock.withLock { AppWebDav.getBookProgress(book) }
-        }.onError {
-            AppLog.put("拉取阅读进度失败", it)
-        }.onSuccess { progress ->
-            if (ReadManga.book !== book || mCallback == null) return@onSuccess
-            val local = BookProgress(book).copy(durChapterIndex = durChapterIndex, durChapterPos = durChapterPos)
-            val comparison = progress?.let { progressOrder.compare(it, local) } ?: -1
-            if (comparison < 0) {
-                // 服务器没有进度或者进度比服务器快，上传现有进度
-                Coroutine.async(progressSyncScope) {
-                    progressSyncLock.withLock {
-                        if (ReadManga.book === book && mCallback != null &&
-                            local.durChapterIndex == durChapterIndex && local.durChapterPos == durChapterPos
-                        ) {
-                            AppWebDav.uploadBookProgress(local, uploadSuccessAction)
-                        }
+            progressSyncLock.withLock {
+                val remote = AppWebDav.getBookProgress(book)
+                if (remote == null || local.isFurtherThan(remote)) {
+                    if (stillCurrent()) {
+                        val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, local.durChapterIndex)
+                        AppWebDav.uploadBookProgress(local.copy(durChapterTitle = chapter?.title ?: local.durChapterTitle))
                     }
+                    null
+                } else {
+                    if (remote.isFurtherThan(local)) {
+                        val title = appDb.bookChapterDao.getChapter(book.bookUrl, local.durChapterIndex)?.title
+                        local.copy(durChapterTitle = title ?: local.durChapterTitle) to remote
+                    } else null
                 }
-            } else if (comparison > 0 && progress != null) {
-                // 进度比服务器慢，执行传入动作
-                newProgressAction?.invoke(progress)
+            }
+        }.onError {
+            AppLog.put("同步漫画阅读进度失败", it)
+        }.onSuccess { pair ->
+            if (pair == null || !stillCurrent()) return@onSuccess
+            val (current, remote) = pair
+            if (remote.durChapterIndex !in 0 until chapterSize || remote.durChapterPos < 0) return@onSuccess
+            if (!AppConfig.confirmProgressJump) {
+                setProgress(remote)
             } else {
-                syncSuccessAction?.invoke()
+                mCallback?.confirmProgress(current, remote) { if (stillCurrent()) setProgress(remote) }
             }
         }
     }
 
     fun setProgress(progress: BookProgress) {
-        if (progress.durChapterIndex < chapterSize &&
-            (durChapterIndex != progress.durChapterIndex
-                    || durChapterPos != progress.durChapterPos)
-        ) {
+        if (progress.durChapterIndex !in 0 until chapterSize || progress.durChapterPos < 0) return
+        book?.durChapterTime = progress.durChapterTime
+        if (durChapterIndex != progress.durChapterIndex || durChapterPos != progress.durChapterPos) {
             mCallback?.showLoading()
             if (progress.durChapterIndex == durChapterIndex) {
                 durChapterPos = progress.durChapterPos
@@ -622,8 +626,8 @@ object ReadManga : CoroutineScope by MainScope() {
                 durChapterPos = progress.durChapterPos
                 loadContent()
             }
-            saveRead()
         }
+        saveRead()
     }
 
     fun showLoading() {
@@ -714,9 +718,9 @@ object ReadManga : CoroutineScope by MainScope() {
     }
 
     interface Callback {
+        fun confirmProgress(current: BookProgress, remote: BookProgress, jump: () -> Unit)
         fun upContent()
         fun loadFail(msg: String, retry: Boolean = true)
-        fun sureNewProgress(progress: BookProgress)
         fun showLoading()
         fun startLoad()
     }

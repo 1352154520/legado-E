@@ -1,6 +1,11 @@
 <resources>
-    <string name="manga_super_resolution">AI 超分（最高 2×）</string>
+    <string name="manga_super_resolution">AI 超分（2×）</string>
     <string name="manga_super_resolution_unsupported">AI 超分（需要 Android 7 及以上）</string>
-    <string name="manga_super_resolution_description">优先显示当前页，并在后台依次增强后续 3 页。根据图片大小和可用内存选择 1.25×、1.5× 或 2×。SVG 和超出处理上限的图片使用原图。</string>
     <string name="manga_super_resolution_processing">AI 超分处理中…</string>
+    <string name="manga_enhancement_scope">超分图片范围</string>
+    <string-array name="manga_enhancement_scopes">
+        <item>仅低清图</item>
+        <item>更多图片</item>
+        <item>全部图片</item>
+    </string-array>
 </resources>

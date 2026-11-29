@@ -47,6 +47,8 @@ import io.legado.app.utils.postEvent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 class BookInfoViewModel(application: Application) : BaseViewModel(application) {
     val bookData = MutableLiveData<Book>()
@@ -107,12 +109,21 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
                 appDb.bookSourceDao.getBookSource(book.origin)?.also {
                     hasCustomBtn = it.customButton
                 }
+            val refreshedChapters = if (LocalBook.needsCbzTocRefresh(book)) {
+                try {
+                    LocalBook.replaceChapterList(book)
+                } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    AppLog.put("刷新 CBZ 书籍信息失败", error)
+                    null
+                }
+            } else null
             bookData.postValue(book)
             upCoverByRule(book)
             if (book.tocUrl.isEmpty() && !book.isLocal) {
                 loadBookInfo(book, runPreUpdateJs = inBookshelf)
             } else {
-                val chapterList = appDb.bookChapterDao.getChapterList(book.bookUrl)
+                val chapterList = refreshedChapters ?: appDb.bookChapterDao.getChapterList(book.bookUrl)
                 if (chapterList.isNotEmpty()) {
                     chapterListData.postValue(chapterList)
                 } else {
@@ -227,10 +238,7 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
     ) {
         if (book.isLocal) {
             execute(scope) {
-                LocalBook.getChapterList(book).let {
-                    appDb.bookDao.update(book)
-                    appDb.bookChapterDao.delByBook(book.bookUrl)
-                    appDb.bookChapterDao.insert(*it.toTypedArray())
+                LocalBook.replaceChapterList(book).let {
                     ReadBook.onChapterListUpdated(book)
                     bookData.postValue(book)
                     chapterListData.postValue(it)

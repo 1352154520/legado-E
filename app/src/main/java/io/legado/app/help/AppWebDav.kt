@@ -1,6 +1,11 @@
 package io.legado.app.help
 
 import android.net.Uri
+import io.legado.app.constant.AppPattern
+import io.legado.app.help.book.ProgressChapterMatcher
+import io.legado.app.help.book.isImage
+import io.legado.app.help.book.isCbz
+import io.legado.app.help.book.isLocal
 import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
@@ -25,7 +30,6 @@ import io.legado.app.utils.UrlUtil
 import io.legado.app.utils.compress.ZipUtils
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
-import io.legado.app.utils.isJson
 import io.legado.app.utils.normalizeFileName
 import io.legado.app.utils.removePref
 import io.legado.app.utils.toastOnUi
@@ -321,6 +325,10 @@ object AppWebDav {
     }
 
     private fun getProgressFileName(name: String, author: String): String {
+        return legacyProgressFileName(name.trim(), author.replace(AppPattern.authorRegex, "").trim())
+    }
+
+    private fun legacyProgressFileName(name: String, author: String): String {
         return UrlUtil.replaceReservedChar("${name}_${author}".normalizeFileName()) + ".json"
     }
 
@@ -328,18 +336,29 @@ object AppWebDav {
      * 获取书籍进度
      */
     suspend fun getBookProgress(book: Book): BookProgress? {
-        val url = getProgressUrl(book.name, book.author)
-        kotlin.runCatching {
-            val authorization = authorization ?: return null
-            WebDav(url, authorization).download().let { byteArray ->
-                val json = String(byteArray)
-                if (json.isJson()) {
-                    return GSON.fromJsonObject<BookProgress>(json).getOrNull()
+        val auth = authorization ?: return null
+        val names = listOf(getProgressFileName(book.name, book.author),
+            legacyProgressFileName(book.name, book.author)).distinct()
+        for (name in names) {
+            val json = try {
+                WebDav(bookProgressUrl + name, auth).download().decodeToString()
+            } catch (_: ObjectNotFoundException) {
+                continue
+            }
+            val progress = GSON.fromJsonObject<BookProgress>(json).getOrThrow()
+            val title = progress.durChapterTitle
+            if (!title.isNullOrBlank() && progress.localEdition != book.isLocal) {
+                val dao = appDb.bookChapterDao
+                val indexed = dao.getChapter(book.bookUrl, progress.durChapterIndex)
+                if (indexed?.title != title) {
+                    val match = ProgressChapterMatcher.find(title, dao.progressTitles(book.bookUrl))
+                    if (match != null) return progress.copy(durChapterIndex = match.index, durChapterTitle = match.title)
+                    if (progress.localEdition != null) {
+                        throw IllegalStateException("本机目录无法唯一匹配云端章节《$title》")
+                    }
                 }
             }
-        }.onFailure {
-            currentCoroutineContext().ensureActive()
-            AppLog.put("获取书籍进度失败\n${it.localizedMessage}", it)
+            return progress
         }
         return null
     }
@@ -353,16 +372,24 @@ object AppWebDav {
             map[it.displayName] = it
         }
         appDb.bookDao.all.forEach { book ->
+            // Manga readers confirm a remote position before it replaces their current page.
+            if (book.isImage || book.isCbz) return@forEach
             val progressFileName = getProgressFileName(book.name, book.author)
-            val webDavFile = map[progressFileName] ?: return@forEach
+            val webDavFile = map[progressFileName] ?: map[legacyProgressFileName(book.name, book.author)] ?: return@forEach
             if (webDavFile.lastModify <= book.syncTime) {
                 //本地同步时间大于上传时间不用同步
                 return@forEach
             }
-            getBookProgress(book)?.let { bookProgress ->
-                if (bookProgress.durChapterIndex > book.durChapterIndex
-                    || (bookProgress.durChapterIndex == book.durChapterIndex
-                            && bookProgress.durChapterPos > book.durChapterPos)
+            val remote = try {
+                getBookProgress(book)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("同步《${book.name}》进度失败", e)
+                return@forEach
+            }
+            remote?.let { bookProgress ->
+                if (bookProgress.durChapterIndex > book.durChapterIndex ||
+                    (bookProgress.durChapterIndex == book.durChapterIndex && bookProgress.durChapterPos > book.durChapterPos)
                 ) {
                     book.durChapterIndex = bookProgress.durChapterIndex
                     book.durChapterPos = bookProgress.durChapterPos

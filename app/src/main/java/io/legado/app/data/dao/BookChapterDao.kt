@@ -7,8 +7,14 @@ import androidx.room.Query
 import androidx.room.Update
 import io.legado.app.data.entities.BookChapter
 
+data class ProgressChapter(val index: Int, val title: String)
+
 @Dao
 interface BookChapterDao {
+
+    @Query("SELECT `index`, title FROM chapters WHERE bookUrl = :bookUrl ORDER BY `index`")
+    fun progressTitles(bookUrl: String): List<ProgressChapter>
+
 
     @Query("SELECT * FROM chapters where bookUrl = :bookUrl and title like '%'||:key||'%' order by `index`")
     fun search(bookUrl: String, key: String): List<BookChapter>

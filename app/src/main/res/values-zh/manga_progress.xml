@@ -1,0 +1,11 @@
+<resources>
+    <string name="sync_chapter_number">第 %1$d 章</string>
+    <string name="sync_chapter_page">%1$s · 第 %2$d 页</string>
+    <string name="sync_manga_stay">留在当前页</string>
+    <string name="sync_manga_resume_title">跳到云端进度？</string>
+    <string name="sync_manga_last_watched">云端进度 · %1$s</string>
+    <string name="sync_manga_current">本机位置：%1$s</string>
+    <string name="sync_manga_jump">跳到云端位置</string>
+    <string name="confirm_manga_progress_jump">同步进度跳转前询问</string>
+    <string name="confirm_manga_progress_jump_summary">关闭后，小说和漫画会直接跳到同步的阅读位置。</string>
+</resources>

@@ -24,6 +24,6 @@ $jars = @(
 )
 $jdk17 = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'CodexBuildTools/jdk17') -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
 $javaBin = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin/java.exe' } elseif ($jdk17) { Join-Path $jdk17.FullName 'bin/java.exe' } else { 'java.exe' }
-$model = Join-Path $repo 'app/src/main/assets/super_resolution/realesr-animevideov3-x2.onnx'
+$model = Join-Path $repo 'app/src/main/assets/super_resolution/acnet-f8b8-hdn-x2.onnx'
 & $javaBin "-Dsr.model=$model" -cp ((@($stage) + $jars) -join [IO.Path]::PathSeparator) org.junit.runner.JUnitCore io.legado.app.help.manga.SuperResolutionTest
 if ($LASTEXITCODE -ne 0) { throw 'Super resolution regression tests failed' }

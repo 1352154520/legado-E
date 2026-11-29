@@ -32,6 +32,11 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_manga_enhancement_scope"
+        android:title="@string/manga_enhancement_scope"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_pre_manga_number"
         android:title="@string/pre_download"
         app:showAsAction="never" />

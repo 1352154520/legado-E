@@ -565,6 +565,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val syncBookProgress get() = appCtx.getPrefBoolean(PreferKey.syncBookProgress, true)
 
     val syncBookProgressPlus get() = appCtx.getPrefBoolean(PreferKey.syncBookProgressPlus, false)
+    val confirmProgressJump get() = appCtx.getPrefBoolean(PreferKey.confirmMangaProgressJump, true)
 
     val mediaButtonOnExit get() = appCtx.getPrefBoolean("mediaButtonOnExit", true)
 

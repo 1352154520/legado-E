@@ -13,7 +13,8 @@ public final class ComicInfo {
     public String writer = "";
     public String summary = "";
     public final TreeMap<Integer, String> bookmarks = new TreeMap<>();
-    private static final int MAX_BYTES = 2 * 1024 * 1024;
+    // Omnibus archives often include a Page element for every image.
+    private static final int MAX_BYTES = 16 * 1024 * 1024;
 
     public static ComicInfo read(InputStream input, int pageCount) throws Exception {
         ComicInfo info = new ComicInfo();

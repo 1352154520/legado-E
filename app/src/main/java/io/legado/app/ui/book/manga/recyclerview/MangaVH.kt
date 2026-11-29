@@ -24,6 +24,9 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.load.Transformation
 import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.CustomTarget
+import com.bumptech.glide.request.transition.Transition
+import io.legado.app.help.glide.MangaSuperResolutionTransformation
 import com.bumptech.glide.request.target.Target
 import io.legado.app.help.glide.progress.ProgressManager
 import io.legado.app.model.BookCover
@@ -44,6 +47,7 @@ open class MangaVH<VB : ViewBinding>(val binding: VB, private val context: Conte
     private var loadTimeout: Runnable? = null
     private var removeProgressListener: (() -> Unit)? = null
     @Volatile private var requestedPage: PageRequest? = null
+    private var upgradeTarget: CustomTarget<Drawable>? = null
     private var imageShown = false
     private var horizontal = false
     private var lastImage = false
@@ -58,10 +62,12 @@ open class MangaVH<VB : ViewBinding>(val binding: VB, private val context: Conte
         val bookUrl: String?,
         val transformation: Transformation<Bitmap>?,
         val superResolution: Boolean,
+        val scope: Int,
     )
 
     fun recycleImage() {
         requestedPage = null
+        clearUpgrade()
         imageShown = false
         clearLoadTracking()
         mImage.setEnhancementPending(false)
@@ -94,15 +100,29 @@ open class MangaVH<VB : ViewBinding>(val binding: VB, private val context: Conte
         imageUrl: String,
         isHorizontal: Boolean,
         isLastImage: Boolean,
-        transformation: Transformation<Bitmap>?
+        transformation: Transformation<Bitmap>?,
+        scrolling: Boolean = false,
     ) {
         val book = ReadManga.book
         val page = PageRequest(
-            imageUrl, book?.origin, book?.bookUrl, transformation, ReadManga.superResolutionEnabled
+            imageUrl, book?.origin, book?.bookUrl, transformation, ReadManga.superResolutionEnabled && !scrolling,
+            book?.readConfig?.mangaEnhancementScope ?: 2
         )
         val layoutChanged = horizontal != isHorizontal || lastImage != isLastImage
         horizontal = isHorizontal
         lastImage = isLastImage
+        val previous = requestedPage
+        if (previous != null && previous.copy(superResolution = page.superResolution) == page) {
+            if (scrolling && previous.superResolution && ReadManga.superResolutionEnabled) {
+                if (layoutChanged && imageShown) layoutImage()
+                return
+            }
+            if (!previous.superResolution && page.superResolution && imageShown && mImage.drawable != null) {
+                if (layoutChanged) layoutImage()
+                upgradeVisiblePage(page)
+                return
+            }
+        }
         if (requestedPage == page) {
             if (imageShown && mImage.drawable != null) {
                 if (layoutChanged) layoutImage()
@@ -116,6 +136,7 @@ open class MangaVH<VB : ViewBinding>(val binding: VB, private val context: Conte
         }
         clearLoadTracking()
         requestedPage = page
+        clearUpgrade()
         imageShown = false
         mImage.setEnhancementPending(false)
         mFlProgress.isVisible = true
@@ -154,6 +175,7 @@ open class MangaVH<VB : ViewBinding>(val binding: VB, private val context: Conte
                 onEnhancementPending = { pending ->
                     if (requestedPage === page) mImage.setEnhancementPending(pending)
                 },
+                deferEnhancement = !page.superResolution,
                 visibleCancelled = { requestedPage !== page },
                 listener = object : RequestListener<Drawable> {
                     override fun onLoadFailed(
@@ -193,6 +215,53 @@ open class MangaVH<VB : ViewBinding>(val binding: VB, private val context: Conte
             showLoadError()
         }
 
+    }
+
+    private fun clearUpgrade() {
+        upgradeTarget?.let { Glide.with(context.applicationContext).clear(it) }
+        upgradeTarget = null
+    }
+
+    private fun upgradeVisiblePage(page: PageRequest) {
+        val activity = context as? Activity
+        if (activity?.isDestroyed == true || activity?.isFinishing == true) return
+        requestedPage = page
+        val target = object : CustomTarget<Drawable>() {
+            private var displayed: Drawable? = null
+
+            override fun onResourceReady(resource: Drawable, transition: Transition<in Drawable>?) {
+                if (requestedPage !== page) return
+                mImage.setEnhancementPending(false)
+                if (MangaSuperResolutionTransformation.isEnhanced(resource)) {
+                    // Release the original only once its replacement can be drawn in this frame.
+                    Glide.with(context.applicationContext).clear(mImage)
+                    displayed = resource
+                    mImage.setImageDrawable(resource)
+                }
+            }
+
+            override fun onLoadFailed(errorDrawable: Drawable?) {
+                if (requestedPage === page) mImage.setEnhancementPending(false)
+            }
+
+            override fun onLoadCleared(placeholder: Drawable?) {
+                if (displayed != null && mImage.drawable === displayed) mImage.setImageDrawable(null)
+                displayed = null
+                if (requestedPage === page) mImage.setEnhancementPending(false)
+            }
+        }
+        upgradeTarget = target
+        BookCover.loadManga(context, page.url, sourceOrigin = page.origin,
+            transformation = page.transformation, visibleCancelled = { requestedPage !== page },
+            onEnhancementPending = { if (requestedPage === page) mImage.setEnhancementPending(it) },
+            originalAlreadyVisible = true).into(target)
+    }
+
+    fun resumeDeferredEnhancement() {
+        val page = requestedPage ?: return
+        if (ReadManga.superResolutionEnabled && !page.superResolution) {
+            loadImageWithRetry(page.url, horizontal, lastImage, page.transformation)
+        }
     }
 
     private fun layoutImage() {

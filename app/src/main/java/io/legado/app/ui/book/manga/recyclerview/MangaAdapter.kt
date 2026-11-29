@@ -64,6 +64,8 @@ class MangaAdapter(private val context: Context) :
         }
     }
 
+    var scrolling = false
+
     private val mDiffer = AsyncListDiffer(this, mDiffCallback)
 
     fun getItem(@IntRange(from = 0) position: Int) = mDiffer.currentList.getOrNull(position)
@@ -104,7 +106,7 @@ class MangaAdapter(private val context: Context) :
         fun onBind(item: MangaPage) {
             setImageColorFilter()
             val isLastImage = item.imageCount > 0 && item.index == item.imageCount - 1
-            loadImageWithRetry(item.mImageUrl, isHorizontal, isLastImage, mTransformation)
+            loadImageWithRetry(item.mImageUrl, isHorizontal, isLastImage, mTransformation, scrolling)
         }
 
         fun setImageColorFilter() {
@@ -174,6 +176,11 @@ class MangaAdapter(private val context: Context) :
     fun getFooterCount() = footerItems.size
 
     private fun isFooter(position: Int) = position >= getActualItemCount()
+
+    override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+        super.onViewAttachedToWindow(holder)
+        if (!scrolling) (holder as? PageViewHolder)?.resumeDeferredEnhancement()
+    }
 
     override fun onViewRecycled(vh: RecyclerView.ViewHolder) {
         super.onViewRecycled(vh)
